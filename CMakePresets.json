@@ -17,8 +17,7 @@
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
         "DSPERATE_JIT": "OFF",
-        "DSPERATE_SDL": "OFF",
-        "DSPERATE_VULKAN": "OFF"
+        "DSPERATE_SDL": "ON"
       }
     },
     {

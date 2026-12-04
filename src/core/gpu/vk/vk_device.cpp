@@ -7,11 +7,15 @@
 #include <cstring>
 #include <vector>
 
-// Real only on Linux with the Vulkan headers (DSPERATE_VULKAN, from CMake);
+// Real on Linux and Windows with the Vulkan headers (DSPERATE_VULKAN, from CMake);
 // elsewhere every entry point declines, so the renderer and the presenters
 // build the same and fall back.
-#if defined(__linux__) && DSPERATE_VULKAN
+#if (defined(__linux__) || defined(_WIN32)) && DSPERATE_VULKAN
+#if defined(_WIN32)
+#include "core/safe_file.h"
+#else
 #include <dlfcn.h>
+#endif
 #include "core/gpu/vk/vk_internal.h"
 #define DS_VK_AVAILABLE 1
 #else
@@ -109,7 +113,11 @@ Device::~Device() {
     d_->api.vkDestroyDevice(d_->dev, nullptr);
   }
   if (d_->inst) d_->api.vkDestroyInstance(d_->inst, nullptr);
+#if defined(_WIN32)
+  if (d_->lib) FreeLibrary(static_cast<HMODULE>(d_->lib));
+#else
   if (d_->lib) dlclose(d_->lib);
+#endif
 }
 
 std::unique_ptr<Device> Device::create(std::string* why) {
@@ -118,11 +126,18 @@ std::unique_ptr<Device> Device::create(std::string* why) {
   std::unique_ptr<Device> self(new Device());
   Impl& d = *self->d_;
 
+#if defined(_WIN32)
+  d.lib = LoadLibraryW(L"vulkan-1.dll");
+  if (!d.lib) return set("cannot load vulkan-1.dll");
+  auto gipa = reinterpret_cast<PFN_vkGetInstanceProcAddr>(
+      GetProcAddress(static_cast<HMODULE>(d.lib), "vkGetInstanceProcAddr"));
+#else
   d.lib = dlopen("libvulkan.so.1", RTLD_NOW);
   if (!d.lib) d.lib = dlopen("libvulkan.so", RTLD_NOW);
   if (!d.lib) return set("libvulkan not present");
 
   auto gipa = reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(d.lib, "vkGetInstanceProcAddr"));
+#endif
   if (!gipa) return set("vkGetInstanceProcAddr missing");
 
   auto create_inst = reinterpret_cast<PFN_vkCreateInstance>(gipa(nullptr, "vkCreateInstance"));
@@ -386,11 +401,16 @@ void Device::save_pipeline_cache() {
   if (d.api.vkGetPipelineCacheData(d.dev, d.internal.pcache, &n, nullptr) != VK_SUCCESS || n == 0 || n == d.pcache_saved) return;
   std::vector<char> data(n);
   if (d.api.vkGetPipelineCacheData(d.dev, d.internal.pcache, &n, data.data()) != VK_SUCCESS) return;
+#if defined(_WIN32)
+  std::string error;
+  if (!write_file_atomic(d.pcache_file, data.data(), n, error)) return;
+#else
   const std::string tmp = d.pcache_file + ".part";
   std::FILE* f = std::fopen(tmp.c_str(), "wb");
   if (!f) return;
   const bool ok = std::fwrite(data.data(), 1, n, f) == n;
   if (std::fclose(f) != 0 || !ok || std::rename(tmp.c_str(), d.pcache_file.c_str()) != 0) { std::remove(tmp.c_str()); return; }
+#endif
   d.pcache_saved = n;
 }
 

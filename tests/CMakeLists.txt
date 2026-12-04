@@ -130,10 +130,15 @@ add_test(NAME mic_channels COMMAND test_mic_channels)
 # the reachability warning both have to stay silent under the defaults, which
 # only a test will keep true. Guarded because it needs SDL2's headers, which
 # the core tests do not.
-if(DSPERATE_SDL)
+if(DSPERATE_SDL AND SDL2_FOUND)
   add_executable(test_input input_test.cpp ../src/frontend/sdl/input.cpp ../src/frontend/sdl/pad_faces.cpp ../src/frontend/sdl/config.cpp)
   target_link_libraries(test_input PRIVATE dsperate_core dsperate_i18n ${SDL2_LIBRARIES})
   target_include_directories(test_input PRIVATE ${SDL2_INCLUDE_DIRS})
+  if(WIN32)
+    target_sources(test_input PRIVATE ../src/frontend/sdl/display.cpp ../src/frontend/sdl/platform_win32.cpp)
+    target_link_libraries(test_input PRIVATE dsperate_frontend_video)
+    target_compile_definitions(test_input PRIVATE SDL_MAIN_HANDLED)
+  endif()
   add_test(NAME input COMMAND test_input)
 endif()
 

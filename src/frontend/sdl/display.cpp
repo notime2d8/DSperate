@@ -158,6 +158,10 @@ bool Display::open(const char* title, int scale, bool fullscreen, bool linear, b
   rot_ = 0;
   turned_ = false;
 
+#if defined(_WIN32)
+  sink_ = Sink::Renderer;
+  return open_renderer(linear, vsync, rot);
+#else
   if (panel && panel_ == Sink::Disp && open_disp(linear, vsync, rot)) { sink_ = Sink::Disp; return true; }
   if (panel && panel_ == Sink::Fbdev) {
     if (open_fbdev(vsync, rot)) { sink_ = Sink::Fbdev; return true; }
@@ -190,8 +194,10 @@ bool Display::open(const char* title, int scale, bool fullscreen, bool linear, b
     if (s == Sink::Renderer) return false;
   }
   return false;
+#endif
 }
 
+#if !defined(_WIN32)
 // Display engine: hardware scales a DS-resolution canvas, so there is no
 // renderer/scaling here; views are laid out on the canvas and draw() draws
 // into the layer's source.
@@ -328,16 +334,37 @@ bool Display::open_surface_scaling(int rot) {
 // SDL_Renderer: reached where no sink above applies (X11,
 // DS_SCANLINE_SCALE=0, video.sink = renderer). GPU renderer tried first,
 // software if it can't be created.
+#endif
 bool Display::open_renderer(bool linear, bool vsync, int rot) {
   scaled_ = false;
   rot_ = 0;
   if (rot) std::fprintf(stderr, "video: rotation %d is not applied on the renderer path\n", rot);
   const u32 vflag = vsync ? static_cast<u32>(SDL_RENDERER_PRESENTVSYNC) : 0u;
+#if defined(_WIN32)
+  // SDL falls back to its default driver when a hint names an absent driver.
+  // Select the hint's exact index so a missing GL/Vulkan driver cannot start D3D.
+  const auto open_driver = [this, vflag](const char* name) -> SDL_Renderer* {
+    for (int i = 0; i < SDL_GetNumRenderDrivers(); ++i) {
+      SDL_RendererInfo info{};
+      if (SDL_GetRenderDriverInfo(i, &info) == 0 && std::strcmp(info.name, name) == 0)
+        return SDL_CreateRenderer(win_, i, vflag);
+    }
+    SDL_SetError("renderer '%s' is unavailable", name);
+    return nullptr;
+  };
+  const char* driver = SDL_GetHint(SDL_HINT_RENDER_DRIVER);
+  ren_ = open_driver(driver ? driver : "opengl");
+  if (!ren_) {
+    std::fprintf(stderr, "video: %s; using software renderer\n", SDL_GetError());
+    ren_ = open_driver("software");
+  }
+#else
   ren_ = SDL_CreateRenderer(win_, -1, static_cast<u32>(SDL_RENDERER_ACCELERATED) | vflag);
   if (!ren_) {
     std::fprintf(stderr, "accelerated renderer unavailable (%s); falling back to software\n", SDL_GetError());
     ren_ = SDL_CreateRenderer(win_, -1, static_cast<u32>(SDL_RENDERER_SOFTWARE) | vflag);
   }
+#endif
   if (!ren_) { std::fprintf(stderr, "SDL_CreateRenderer: %s\n", SDL_GetError()); return false; }
 
   SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, linear ? "linear" : "nearest");
@@ -354,7 +381,12 @@ bool Display::open_renderer(bool linear, bool vsync, int rot) {
 
   // Which GL stack actually drives the window (Mesa/panfrost vs a vendor blob) varies; name it.
   using GetString = const unsigned char* (*)(unsigned);
+#if defined(_WIN32)
+  const auto gl_get_string = SDL_GL_GetCurrentContext() ? reinterpret_cast<GetString>(SDL_GL_GetProcAddress("glGetString")) : nullptr;
+  if (gl_get_string) {
+#else
   if (auto gl_get_string = reinterpret_cast<GetString>(SDL_GL_GetProcAddress("glGetString"))) {
+#endif
     const unsigned char* rend = gl_get_string(0x1F01);      // GL_RENDERER
     const unsigned char* ver  = gl_get_string(0x1F02);      // GL_VERSION
     if (rend) std::fprintf(stderr, "gl: %s | %s\n", rend, ver ? reinterpret_cast<const char*>(ver) : "?");
@@ -369,12 +401,14 @@ bool Display::open_renderer(bool linear, bool vsync, int rot) {
   // resize there reaches SDL's renderer from this thread. On the mali-fbdev
   // driver it gains nothing (the swap runs to the refresh on any thread).
   // DS_REN_THREAD=0 keeps every call here.
+#if !defined(_WIN32)
   const char* rt = std::getenv("DS_REN_THREAD");
   ren_threaded_ = (rt ? *rt != '0' : ren_fallback_) && SDL_GL_GetCurrentContext() != nullptr;
   if (ren_threaded_) {
     SDL_GL_MakeCurrent(win_, nullptr);
     std::fprintf(stderr, "video: renderer presents on the present thread\n");
   }
+#endif
   return true;
 }
 

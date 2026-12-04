@@ -11,6 +11,8 @@
 #include "core/cart/rom_source.h"
 #include "core/handoff_stats.h"
 #include "core/host_cores.h"
+#include "core/host_environment.h"
+#include "core/gpu/gpu_timeline.h"
 #include "core/cart/zip.h"
 #include "core/cart/zip_cache.h"
 #include "core/gpu/colour.h"
@@ -79,7 +81,11 @@ using ds::i18n::trf;
 #include "mic_queue.h"
 
 #include <SDL2/SDL.h>
+#if defined(_WIN32)
+#include <process.h>
+#else
 #include <sched.h>
+#endif
 #include <cctype>
 #include <cerrno>
 #include <cstring>
@@ -116,6 +122,23 @@ namespace {
 
 // Gates startup chatter and hotkey echoes; errors, refusals and disk-touching
 // confirmations are never gated. DS_VERBOSE=1 enables.
+size_t path_separator(const std::string& path) {
+#if defined(_WIN32)
+  return path.find_last_of("/\\");
+#else
+  return path.find_last_of('/');
+#endif
+}
+
+void make_directory(const std::string& dir) {
+#if defined(_WIN32)
+  std::error_code ec;
+  std::filesystem::create_directories(std::filesystem::u8path(dir), ec);
+#else
+  ::mkdir(dir.c_str(), 0755);
+#endif
+}
+
 bool verbose() { static const bool v = std::getenv("DS_VERBOSE") != nullptr; return v; }
 #define VLOG(...) do { if (verbose()) std::fprintf(stderr, __VA_ARGS__); } while (0)
 
@@ -164,6 +187,9 @@ const char* kUsage =
     "                  session ends.\n"
     "                  --dsi-sd DIR (paths.dsi_sd) puts a host folder in the DSi's SD card slot; what\n"
     "                  the DSi adds, changes or removes on the card is written back to the folder.\n"
+#if defined(_WIN32)
+    "  --renderer NAME  opengl (default), vulkan, or software (video.renderer).\n"
+#endif
     "  --scale N       window scale (default 2)\n"
     "  --fullscreen    start fullscreen\n"
     "  --lite          the Lite profile (ui.profile = lite): the console and little else. No save states,\n"
@@ -305,18 +331,18 @@ const char* kUsage =
     "                  then run as usual\n";
 
 std::string rom_dir_of(const std::string& rom) {
-  const size_t slash = rom.find_last_of('/');
+  const size_t slash = path_separator(rom);
   return slash == std::string::npos ? "." : rom.substr(0, slash);
 }
 
 std::string rom_stem(const std::string& rom) {
   const size_t dot = rom.find_last_of('.');
-  const size_t slash = rom.find_last_of('/');
+  const size_t slash = path_separator(rom);
   if (dot == std::string::npos || (slash != std::string::npos && dot < slash)) return rom;
   return rom.substr(0, dot);
 }
 std::string base_name(const std::string& path) {
-  const size_t slash = path.find_last_of('/');
+  const size_t slash = path_separator(path);
   return slash == std::string::npos ? path : path.substr(slash + 1);
 }
 // Lower-cased extension, "" if none.
@@ -605,7 +631,7 @@ std::string code_key(const NDS& nds);
 
 // <GAMECODE>-<timestamp>.png in paths.screenshots (states dir unless set).
 bool screenshot(NDS& nds, const std::string& dir, const ds::sdl::Display::Layout& layout, const u32* const* frames = nullptr) {
-  ::mkdir(dir.c_str(), 0755);
+  make_directory(dir);
   char stamp[32];
   const std::time_t now = std::time(nullptr);
   std::strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", std::localtime(&now));
@@ -1001,7 +1027,7 @@ struct Session {
 
 void Session::open(NDS& nds, const ds::sdl::Config& cfg, const std::string& rom, const char* save_arg) {
   rom_path = rom;
-  const size_t slash = rom_path.find_last_of('/');
+  const size_t slash = path_separator(rom_path);
   rom_dir = slash == std::string::npos ? "." : rom_path.substr(0, slash);
   states_dir = cfg.str("paths.states", rom_dir);
   shots_dir = cfg.str("paths.screenshots", states_dir);
@@ -1825,6 +1851,9 @@ static int run(int argc, char** argv) {
     else if (flag("--dsi-hide-installed")) dsi_hide_installed = true;
     else if (arg("--config")) config_arg = argv[++i];
     else if (arg("--write-config")) { ds::sdl::Config::write_default(argv[++i], true); return 0; }
+#if defined(_WIN32)
+    else if (arg("--renderer")) cli.set("video.renderer", argv[++i]);
+#endif
     else if (arg("--scale")) cli.set("video.scale", argv[++i]);
     else if (flag("--lite")) lite_arg = true;
     else if (flag("--dual-window")) cli.set("video.dual_window", "true");
@@ -1932,11 +1961,24 @@ static int run(int argc, char** argv) {
   // The profile, from the global file alone and before anything else reads a setting (features.h).
   ds::sdl::feat::apply(cfg, lite_arg);
   if (ds::sdl::feat::lite()) std::fprintf(stderr, "profile: lite%s\n", ds::sdl::feat::pause_menu() ? "" : " (no pause menu)");
+#if defined(_WIN32)
+  const auto data_dir = ds::sdl::Config::dir();
+  for (const char* key : {"games", "saves", "states", "cache"}) {
+    const std::string setting = std::string("paths.") + key;
+    if (!cfg.has(setting)) cfg.set(setting, data_dir + "/" + key);
+    if (!cfg.str(setting).empty()) make_directory(cfg.str(setting));
+  }
+  for (const char* key : {"bios9", "bios7", "firmware"}) {
+    const std::string setting = std::string("paths.") + key;
+    const auto file = data_dir + "/" + key + ".bin";
+    if (!cfg.has(setting) && std::filesystem::exists(std::filesystem::u8path(file))) cfg.set(setting, file);
+  }
+#endif
   // The menus' language: from the global file only, set before anything is
   // drawn (a game's own file is read later). User catalogs sit in lang/
   // beside the config file in use.
   {
-    const size_t slash = global_ini.rfind('/');
+    const size_t slash = path_separator(global_ini);
     ds::i18n::set_user_dir((slash == std::string::npos ? std::string(".") : global_ini.substr(0, slash)) + "/lang");
     // A build without the system fonts (DSPERATE_DSI_FONTS=OFF) has ASCII alone to draw with: English, and no choice of it.
     const bool glyphs = ds::io::have_builtin_dsi_font();
@@ -2005,7 +2047,7 @@ static int run(int argc, char** argv) {
     if (!dsi_hle && !dsi_card) { dsi_title = rom; rom = nullptr; }
   }
   auto apply_cli = [&] { for (const char* k : {"paths.bios9", "paths.bios7", "paths.firmware", "paths.saves", "paths.states", "video.scale", "video.dual_window", "video.layout", "video.screen", "video.pip_alpha", "video.screen_gap", "video.dominant_ratio", "video.dominant_threshold", "video.small_screen_fx", "video.integer_scale",
-                                              "video.fullscreen", "video.linear", "video.lcd_grid", "video.colour", "video.chunky", "video.chunky_threshold", "video.chunky_cell", "video.seam", "video.sink", "video.disp", "video.fbdev", "video.gpu_present", "video.vsync", "audio.enabled", "audio.volume",
+                                              "video.fullscreen", "video.renderer", "video.linear", "video.lcd_grid", "video.colour", "video.chunky", "video.chunky_threshold", "video.chunky_cell", "video.seam", "video.sink", "video.disp", "video.fbdev", "video.gpu_present", "video.vsync", "audio.enabled", "audio.volume",
                                               "audio.mic", "emu.jit", "emu.timing", "emu.speed", "emu.limiter", "emu.pacing", "audio.buffer_size", "audio.latency_frames", "audio.hw_filter", "emu.frameskip", "emu.frameskip_mode", "emu.frameskip_capture", "video.aa", "video.gpu3d", "video.gpu3d_scale", "cart.preload", "emu.autosave_png", "emu.autoload", "cheevos.enabled", "cheevos.token_file", "cheevos.username"}) if (cli.has(k)) cfg.set(k, cli.str(k)); };
   apply_cli();
   const std::string bios9 = cfg.str("paths.bios9"), bios7 = cfg.str("paths.bios7");
@@ -2065,12 +2107,17 @@ static int run(int argc, char** argv) {
   {
     const std::string rt = cfg.str("emu.realtime", "rr");
     const int prio = cfg.num("emu.rt_priority", 5);
+#if !defined(_WIN32)
     if (rt == "rr" || rt == "fifo") {
       sched_param sp{}; sp.sched_priority = prio;
       if (sched_setscheduler(0, rt == "rr" ? SCHED_RR : SCHED_FIFO, &sp) != 0)
         VLOG("realtime scheduling (%s %d) not permitted: %s\n", rt.c_str(), prio, std::strerror(errno));
       else { VLOG("realtime scheduling: %s %d\n", rt.c_str(), prio); }
     }
+#else
+    (void)rt;
+    (void)prio;
+#endif
     ds::latch_worker_sched();   // what the video workers run at, whichever thread starts them
   }
   // Latched, the main thread drops back to an ordinary task for the rest of start-up
@@ -2343,6 +2390,14 @@ static int run(int argc, char** argv) {
 
   // Display-engine tier owns the panel: dummy/offscreen video driver keeps
   // window/events/controllers but draws nothing. Decided before SDL_Init.
+#if defined(_WIN32)
+  const std::string renderer = cfg.str("video.renderer", "opengl");
+  if (renderer != "opengl" && renderer != "vulkan" && renderer != "software") {
+    std::fprintf(stderr, "video.renderer: expected opengl, vulkan or software\n");
+    return 2;
+  }
+  SDL_SetHintWithPriority(SDL_HINT_RENDER_DRIVER, renderer.c_str(), SDL_HINT_OVERRIDE);
+#else
   auto go_headless = [](const char* tier) {
     if (std::getenv("SDL_VIDEODRIVER")) return;
     const char* pick = nullptr;
@@ -2351,7 +2406,7 @@ static int run(int argc, char** argv) {
       if (pick) break;
     }
     if (pick) {
-      setenv("SDL_VIDEODRIVER", pick, 1);
+      ds::set_host_env("SDL_VIDEODRIVER", pick, 1);
       // A headless window never has focus, and SDL drops joystick events
       // without focus; let them through since the pad is the only input.
       SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
@@ -2375,7 +2430,7 @@ static int run(int argc, char** argv) {
     for (const std::string& n : plan.notes) std::fprintf(stderr, "%s\n", n.c_str());
     vs.panel_sink = plan.panel;
     vs.want_sink = plan.want;
-    if (plan.unset_videodriver) unsetenv("SDL_VIDEODRIVER");
+    if (plan.unset_videodriver) ds::set_host_env("SDL_VIDEODRIVER", nullptr);
     if (plan.headless_driver) go_headless(plan.panel == ds::frontend::Sink::Disp ? "video.sink disp" : "video.sink fbdev");
   }
   if (vs.panel_sink == ds::frontend::Sink::Disp && chunky != 0 && chunky != 2) {
@@ -2383,17 +2438,22 @@ static int run(int argc, char** argv) {
     chunky = 2;
   }
 
+#endif
   u32 init = SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER;
   if (audio_on || mic_on) init |= SDL_INIT_AUDIO;
   // Prefer SDL's native pipewire backend over Pulse (more daemon/wakeup cost).
+#if defined(_WIN32)
+  const std::string audio_driver = cfg.str("audio.driver");
+#else
   const std::string audio_driver = cfg.str("audio.driver", "pipewire");
+#endif
   const bool driver_forced = std::getenv("SDL_AUDIODRIVER") != nullptr;
-  if ((init & SDL_INIT_AUDIO) && !driver_forced && !audio_driver.empty()) setenv("SDL_AUDIODRIVER", audio_driver.c_str(), 1);
+  if ((init & SDL_INIT_AUDIO) && !driver_forced && !audio_driver.empty()) ds::set_host_env("SDL_AUDIODRIVER", audio_driver.c_str(), 1);
   // SDL3's atomic KMSDRM path (SDL2 programs run on it through sdl2-compat)
   // has no plane for a second panel: with a window on each it crashed in the
   // swap, mid-game or on the way out. The legacy path drives both. Unless the
   // environment says otherwise; SDL2 itself has no atomic path and ignores it.
-  if (vs.dual_window) setenv("SDL_KMSDRM_ATOMIC", "0", 0);
+  if (vs.dual_window) ds::set_host_env("SDL_KMSDRM_ATOMIC", "0", 0);
 #ifdef SDL_HINT_GAMECONTROLLER_USE_BUTTON_LABELS
   // Pad a/b/x/y are positions (south/east/west/north) everywhere: bindings
   // and the menu's pips assume it. SDL2 otherwise uses labels on Nintendo pads.
@@ -2404,7 +2464,7 @@ static int run(int argc, char** argv) {
   if (g_startup.gate == 0) g_startup.gate = boot_seconds();
   if (SDL_Init(init) != 0) {
     if ((init & SDL_INIT_AUDIO) && !driver_forced && !audio_driver.empty()) {
-      unsetenv("SDL_AUDIODRIVER");
+      ds::set_host_env("SDL_AUDIODRIVER", nullptr);
       if (SDL_Init(init) == 0) goto sdl_ready;
     }
     std::fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
@@ -2449,8 +2509,12 @@ sdl_ready:
       else if (const char* h = std::getenv("HOME"); h && *h) dir = std::string(h) + "/.cache/dsperate";
     }
     if (!dir.empty()) {
+#if defined(_WIN32)
+      make_directory(dir);
+#else
       for (size_t i = 1; i <= dir.size(); ++i)
         if (i == dir.size() || dir[i] == '/') ::mkdir(dir.substr(0, i).c_str(), 0755);
+#endif
       const std::string file = dir + "/vk_pipelines.bin";
       if (clear_cache && std::remove(file.c_str()) == 0) std::fprintf(stderr, "cache: cleared the Vulkan pipeline cache\n");
       ds::gpu::vk::Device::set_pipeline_cache_file(file);
@@ -3289,6 +3353,7 @@ sdl_ready:
   // emu.rt_relief (default on): stay under the kernel's RT bandwidth cap
   // (sched_rt_runtime_us/period_us). The kernel's lump reclaim would show as
   // a periodic hitch; this gives it back a frame at a time instead.
+#if !defined(_WIN32)
   if (cfg.flag("emu.rt_relief", true)) {
     const auto sysctl_num = [](const char* path) -> double {
       std::FILE* f = std::fopen(path, "r");
@@ -3311,6 +3376,7 @@ sdl_ready:
            100.0 * runtime_us / period_us, period_us / 1000.0);
     }
   }
+#endif
   // "auto" (default): the console's own 59.8261 Hz. 60 is what a player
   // means by "60 fps" (slightly fast; absorbed by rate control). "off" still
   // presents/plays sound, just doesn't pace. emu.speed multiplies the result.
@@ -4202,7 +4268,7 @@ sdl_ready:
     if (is("emu.timing")) { if (v == "turbo" && !turbo_warned) turbo_warned = turbo_note = true; return; }   // read at launch; the warning is the frame loop's toast
     if (is("emu.dsi_nand_shortcuts")) {
       shortcuts_note = sync_nand_shortcuts(on);   // shown by the frame loop's toast
-      if (boot_firmware && nds.cart) games = enumerate_library(cfg);
+      if boot_firmware && nds.cart games = enumerate_library(cfg);
       return;
     }
     // NETWORK FEATURES: live, so a player can put the radio up and down without quitting.
@@ -5948,13 +6014,17 @@ sdl_ready:
           // runtime sharing on ROCKNIX's kernel) idled the thread -- a 20-33 ms
           // stall about once a second on the heavy titles (ST, GS:DD).
           // DS_PRESENT_RT=1 keeps RT.
+#if !defined(_WIN32)
           static const bool present_nort = ds::thread_layout_on() && !std::getenv("DS_PRESENT_RT");
           int rt_pol = 0; sched_param rt_sp{};
           const bool drop_rt = present_nort && pthread_getschedparam(pthread_self(), &rt_pol, &rt_sp) == 0 && (rt_pol == SCHED_RR || rt_pol == SCHED_FIFO);
           if (drop_rt) { sched_param z{}; sched_setscheduler(0, SCHED_OTHER, &z); }
+#endif
           display.draw(fb, &merge);
           if (dual_window) display2.draw(fb, &merge);
+#if !defined(_WIN32)
           if (drop_rt) sched_setscheduler(0, rt_pol, &rt_sp);
+#endif
         }
       }
     }
@@ -6065,11 +6135,9 @@ sdl_ready:
       // `perf record --clockid monotonic` can be cut to chosen frames.
       static FILE* series = [] { const char* p = std::getenv("DS_FRAME_SERIES"); return p ? std::fopen(p, "w") : nullptr; }();
       if (series) {
-        timespec ts{};
-        clock_gettime(CLOCK_MONOTONIC, &ts);
+        const auto now = static_cast<long long>(ds::gpu::tl::now());
         const double tick_ns = ticks_to_ms * 1e6;
         const Uint64 tc = SDL_GetPerformanceCounter();   // taken with ts: maps the counter onto CLOCK_MONOTONIC
-        const long long now = static_cast<long long>(ts.tv_sec) * 1000000000LL + ts.tv_nsec;
         const long long emu_end = now - static_cast<long long>(static_cast<double>(tc - t1) * tick_ns);
         const long long start = emu_end - static_cast<long long>(static_cast<double>(t1 - t0) * tick_ns);
         std::fprintf(series, "%.3f %.3f %lld %lld\n", frame_ms.back(), work_ms.back(), start, emu_end);
@@ -6083,7 +6151,7 @@ sdl_ready:
         ++hitch_n;
         char nm[64];
         std::snprintf(nm, sizeof nm, "/hitch-%05zu-%.1fms.png", work_ms.size() - 1, work_ms.back());
-        ::mkdir(session.shots_dir.c_str(), 0755);
+        make_directory(session.shots_dir);
         const std::string path = session.shots_dir + nm;
         if (write_png(nds, path, display.current_layout()))
           std::fprintf(stderr, "hitch: frame %zu at %.1f ms -> %s\n", work_ms.size() - 1, work_ms.back(), path.c_str());
@@ -6289,6 +6357,26 @@ sdl_ready:
 
 // RESET from a game the list started goes back via re-exec: launch_game is
 // a one-way trip (a DSiWare pick swaps BIOS pair, firmware, NAND, machine).
+#if defined(_WIN32)
+int wmain(int argc, wchar_t** wide_argv) {
+  SDL_SetMainReady();
+  std::vector<std::string> utf8;
+  utf8.reserve(argc);
+  for (int i = 0; i < argc; ++i) utf8.push_back(std::filesystem::path(wide_argv[i]).u8string());
+  std::vector<char*> argv;
+  argv.reserve(argc + 1);
+  for (auto& value : utf8) argv.push_back(value.data());
+  argv.push_back(nullptr);
+  const int rc = run(argc, argv.data());
+  if (g_restart && rc == 0) {
+    const auto exe = std::filesystem::absolute(std::filesystem::path(wide_argv[0]));
+    _wexecv(exe.c_str(), wide_argv);
+    std::perror("reset: exec");
+    return 1;
+  }
+  return rc;
+}
+#else
 int main(int argc, char** argv) {
 #if defined(__linux__)
   // A crash's core without the guest memory's shared mappings (bit 1 of the
@@ -6340,3 +6428,4 @@ int main(int argc, char** argv) {
   }
   return rc;
 }
+#endif

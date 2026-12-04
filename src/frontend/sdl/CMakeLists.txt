@@ -1,6 +1,13 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-add_executable(dsperate main.cpp save_file.cpp config.cpp features.cpp display.cpp audio.cpp input.cpp pad_faces.cpp menu.cpp ui_font.cpp settings.cpp lid.cpp host_battery.cpp power_key.cpp host_backlight.cpp host_leds.cpp volume_keys.cpp headphone_jack.cpp host_clock.cpp motion.cpp mic_alsa.cpp alsa_out.cpp loader_cart.cpp dmaheap.cpp
-  display_drm.cpp display_disp.cpp display_fbdev.cpp)
+add_executable(dsperate main.cpp save_file.cpp config.cpp features.cpp display.cpp audio.cpp input.cpp pad_faces.cpp menu.cpp ui_font.cpp settings.cpp host_battery.cpp power_key.cpp host_backlight.cpp host_leds.cpp volume_keys.cpp headphone_jack.cpp host_clock.cpp motion.cpp alsa_out.cpp loader_cart.cpp)
+if(WIN32)
+  target_sources(dsperate PRIVATE platform_win32.cpp windows.rc)
+  target_compile_definitions(dsperate PRIVATE SDL_MAIN_HANDLED)
+  target_link_options(dsperate PRIVATE -municode)
+else()
+  target_sources(dsperate PRIVATE lid.cpp mic_alsa.cpp dmaheap.cpp display_drm.cpp display_disp.cpp display_fbdev.cpp
+    gpu_present.cpp video/present_vk_import.cpp)
+endif()
 # Required on older glibc toolchains where pthread symbols are not in libc.
 set(THREADS_PREFER_PTHREAD_FLAG ON)
 find_package(Threads REQUIRED)
@@ -26,15 +33,14 @@ if(DSPERATE_WAYLAND)
   # Vendored protocol code marshals through dlopen'd pointers; force-include the macro layer, no linked wayland.
   set_source_files_properties(wl/wayland-protocol.c wl/linux-dmabuf-v1.c wl/xdg-shell.c wl/presentation-time.c PROPERTIES
     COMPILE_OPTIONS "-include;${CMAKE_CURRENT_SOURCE_DIR}/wl_dyn.h;-I${CMAKE_CURRENT_SOURCE_DIR}/wl")
-else()
+elseif(NOT WIN32)
   target_sources(dsperate PRIVATE display_wl_stub.cpp)
 endif()
 if(DSPERATE_NET)
   target_link_libraries(dsperate PRIVATE dsperate_net)
   target_compile_definitions(dsperate PRIVATE DSPERATE_NET=1)
 endif()
-target_sources(dsperate PRIVATE gpu_present.cpp video/present_vk_import.cpp)
-if(DSPERATE_VULKAN AND DSPERATE_VULKAN_INCLUDE)
+if(DSPERATE_VULKAN AND DSPERATE_VULKAN_INCLUDE AND NOT WIN32)
   target_include_directories(dsperate PRIVATE ${DSPERATE_VULKAN_INCLUDE})
   set_property(SOURCE gpu_present.cpp APPEND PROPERTY COMPILE_DEFINITIONS
                DSPERATE_PRESENT_SHADER_DIR="${CMAKE_CURRENT_SOURCE_DIR}/shaders")

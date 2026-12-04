@@ -9,15 +9,23 @@
 
 // Compute shaders linked in as SPIR-V via .incbin; no shader compiler needed to build.
 
+#if defined(_WIN32)
+#define DS_SHADER_SECTION ".section .rdata,\"dr\"\n"
+#define DS_END_SECTION ".text\n"
+#else
+#define DS_SHADER_SECTION ".section .rodata\n"
+#define DS_END_SECTION ".previous\n"
+#endif
+
 #define DS_INCBIN(sym, file)                                     \
-  __asm__(".section .rodata\n"                                   \
+  __asm__(DS_SHADER_SECTION                                   \
           ".balign 4\n"                                          \
           ".globl " #sym "_data\n"                               \
           #sym "_data:\n"                                        \
           ".incbin \"" DSPERATE_VK_SHADER_DIR "/" file "\"\n"    \
           ".globl " #sym "_end\n"                                \
           #sym "_end:\n"                                         \
-          ".previous\n");                                        \
+          DS_END_SECTION);                                        \
   extern "C" const unsigned char sym##_data[], sym##_end[]
 
 DS_INCBIN(ds_vk_tri_fs, "tri_fs_vert.spv");

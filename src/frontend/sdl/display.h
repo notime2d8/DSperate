@@ -8,14 +8,18 @@
 #include "frontend/video/select.h"
 #include "core/types.h"
 #include "display_disp.h"
-#include "display_drm.h"  // complete types for the unique_ptr
+#include "scanout.h"   // complete type for the unique_ptr
+#if !defined(_WIN32)
+#include "display_drm.h"
 #include "display_fbdev.h"
 #include "display_wl.h"
+#endif
 
 #include <SDL2/SDL.h>
 #include <algorithm>
 #include <atomic>
 
+#include <algorithm>
 #include <memory>
 #include <string>
 #include <vector>

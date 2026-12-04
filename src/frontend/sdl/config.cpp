@@ -45,7 +45,7 @@ std::string Config::dir() {
   const auto dir = (appdata && *appdata ? std::filesystem::path(appdata) : std::filesystem::current_path()) / "DSperate";
   std::error_code ec;
   std::filesystem::create_directories(dir / "games", ec);
-  return dir.u8string();
+  return dir.generic_u8string();
 #else
   std::string base;
   if (const char* x = std::getenv("XDG_CONFIG_HOME"); x && *x) base = x;
@@ -66,7 +66,11 @@ std::string Config::game_path_code(const char code[4]) {
 }
 
 std::string Config::game_path_rom(const std::string& rom) {
+#if defined(_WIN32)
+  std::string base = std::filesystem::u8path(rom).filename().u8string();
+#else
   std::string base = rom.substr(rom.find_last_of('/') + 1);
+#endif
   if (const size_t dot = base.find_last_of('.'); dot != std::string::npos && dot > 0) base.resize(dot);
   if (base.empty()) return "";
   return dir() + "/games/" + base + ".ini";
