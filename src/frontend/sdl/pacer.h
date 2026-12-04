@@ -5,7 +5,9 @@
 
 #include <SDL2/SDL.h>
 
-#if defined(__linux__)
+#if defined(_WIN32)
+#include <windows.h>
+#elif defined(__linux__)
 #include <cerrno>
 #include <ctime>
 #include <pthread.h>
@@ -24,10 +26,19 @@ public:
   explicit Pacer(double period_ns) {
 #if defined(__linux__)
     prctl(PR_SET_TIMERSLACK, 1UL, 0, 0, 0);   // remove the kernel's default ~50us timer rounding
+#elif defined(_WIN32)
+    timer_ = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                    TIMER_MODIFY_STATE | SYNCHRONIZE);
 #endif
     set_period_ns(period_ns);
     reset();
   }
+
+#if defined(_WIN32)
+  ~Pacer() { if (timer_) CloseHandle(timer_); }
+  Pacer(const Pacer&) = delete;
+  Pacer& operator=(const Pacer&) = delete;
+#endif
 
   void set_period_ns(double ns) { period_ = ns * ticks_per_ns(); }
   double period_ns() const { return period_ / ticks_per_ns(); }
@@ -165,6 +176,14 @@ private:
       long long end = mono.tv_sec * 1'000'000'000LL + mono.tv_nsec + static_cast<long long>(nap_ns);
       timespec until{static_cast<time_t>(end / 1'000'000'000LL), static_cast<long>(end % 1'000'000'000LL)};
       while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &until, nullptr) == EINTR) {}
+#elif defined(_WIN32)
+      LARGE_INTEGER due{};
+      due.QuadPart = -static_cast<LONGLONG>(nap_ns / 100.0);
+      if (due.QuadPart && (!timer_ ||
+          !SetWaitableTimer(timer_, &due, 0, nullptr, nullptr, FALSE) ||
+          WaitForSingleObject(timer_, INFINITE) != WAIT_OBJECT_0)) {
+        if (nap_ns >= 1e6) SDL_Delay(static_cast<Uint32>(nap_ns / 1e6));
+      }
 #else
       const double nap_ms = nap_ns / 1e6;
       if (nap_ms > 1.0) SDL_Delay(static_cast<Uint32>(nap_ms));
@@ -180,6 +199,9 @@ private:
     while (SDL_GetPerformanceCounter() < deadline) {}
   }
 
+#if defined(_WIN32)
+  HANDLE timer_ = nullptr;
+#endif
   bool busy_ = false;        // spin the wait instead of sleeping it
   bool relief_ = false;      // keep this thread under the kernel's RT bandwidth cap
   double allowed_ = 0.0;     // fraction of wall time we may spend running at RT

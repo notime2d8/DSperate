@@ -15,7 +15,9 @@
 #include <mutex>
 #include <vector>
 
-#if defined(__linux__)
+#if defined(_WIN32)
+#include <windows.h>
+#elif defined(__linux__)
 #include <dirent.h>
 #include <pthread.h>
 #include <sched.h>
@@ -28,7 +30,9 @@ namespace ds {
 
 namespace {
 
+#if defined(__linux__)
 constexpr u32 MAX_CPUS = 64;
+#endif
 
 int forced_cores() {
   static const int n = [] { const char* e = std::getenv("DS_HOST_CORES"); return e ? std::atoi(e) : 0; }();
@@ -91,6 +95,55 @@ u64 usable_mask() {
   }
   return m;
 }
+#elif defined(_WIN32)
+
+struct CpuSets {
+  u32 usable = 0;
+  std::vector<ULONG> performance;
+};
+
+const CpuSets& cpu_sets() {
+  static const CpuSets sets = [] {
+    CpuSets result;
+    const HANDLE process = GetCurrentProcess();
+    ULONG bytes = 0;
+    GetSystemCpuSetInformation(nullptr, 0, &bytes, process, 0);
+    if (!bytes) return result;
+
+    std::vector<u64> storage((bytes + sizeof(u64) - 1) / sizeof(u64));
+    auto* data = reinterpret_cast<SYSTEM_CPU_SET_INFORMATION*>(storage.data());
+    if (!GetSystemCpuSetInformation(data, bytes, &bytes, process, 0)) return result;
+
+    ULONG defaults_count = 0;
+    GetProcessDefaultCpuSets(process, nullptr, 0, &defaults_count);
+    std::vector<ULONG> defaults(defaults_count);
+    const bool have_defaults = defaults_count &&
+        GetProcessDefaultCpuSets(process, defaults.data(), defaults_count, &defaults_count);
+
+    BYTE lowest = 255, highest = 0;
+    const auto* raw = reinterpret_cast<const u8*>(data);
+    for (ULONG offset = 0; offset < bytes;) {
+      const auto& entry = *reinterpret_cast<const SYSTEM_CPU_SET_INFORMATION*>(raw + offset);
+      if (entry.Size == 0 || entry.Size > bytes - offset) break;
+      offset += entry.Size;
+      if (entry.Type != CpuSetInformation) continue;
+      const auto& cpu = entry.CpuSet;
+      if (cpu.Allocated && !cpu.AllocatedToTargetProcess) continue;
+      if (have_defaults && std::find(defaults.begin(), defaults.begin() + defaults_count, cpu.Id) == defaults.begin() + defaults_count) continue;
+      ++result.usable;
+      lowest = std::min(lowest, cpu.EfficiencyClass);
+      if (cpu.EfficiencyClass > highest) {
+        highest = cpu.EfficiencyClass;
+        result.performance.clear();
+      }
+      if (cpu.EfficiencyClass == highest) result.performance.push_back(cpu.Id);
+    }
+    if (lowest == highest) result.performance.clear();   // homogeneous, or no usable sets
+    return result;
+  }();
+  return sets;
+}
+
 #endif
 
 } // namespace
@@ -103,6 +156,8 @@ u32 host_cores() {
 #if defined(__linux__)
   const u64 m = usable_mask();
   if (m != ~u64{0}) return static_cast<u32>(__builtin_popcountll(m));
+#elif defined(_WIN32)
+  if (const auto count = cpu_sets().usable) return count;
 #endif
   const u32 hc = std::thread::hardware_concurrency();
   return hc ? hc : 4u;
@@ -111,6 +166,10 @@ u32 host_cores() {
 void name_current_thread(const char* name) {
 #if defined(__linux__)
   prctl(PR_SET_NAME, name, 0, 0, 0);
+#elif defined(_WIN32)
+  wchar_t name_wide[64];
+  if (MultiByteToWideChar(CP_UTF8, 0, name, -1, name_wide, 64))
+    SetThreadDescription(GetCurrentThread(), name_wide);
 #else
   (void)name;
 #endif
@@ -119,10 +178,10 @@ void name_current_thread(const char* name) {
 // ---- thread layout -----------------------------------------------------------------------------
 namespace {
 std::atomic<bool> g_layout{false};
+#if defined(__linux__)
 std::mutex g_placed_m;
 std::vector<long> g_placed;   // tids placed by role
 
-#if defined(__linux__)
 long current_tid() { return static_cast<long>(syscall(SYS_gettid)); }
 
 // The four cores the layout uses, in role order {aux, engine A pair, engine
@@ -206,7 +265,13 @@ void set_thread_layout(bool on) {
 #endif
   g_layout.store(on, std::memory_order_relaxed);
 }
-bool thread_layout_on() { return g_layout.load(std::memory_order_relaxed) || std::getenv("DS_PIN"); }
+bool thread_layout_on() {
+#if defined(_WIN32)
+  return g_layout.load(std::memory_order_relaxed) && !cpu_sets().performance.empty();
+#else
+  return g_layout.load(std::memory_order_relaxed) || std::getenv("DS_PIN");
+#endif
+}
 
 #if defined(__linux__)
 namespace {
@@ -242,6 +307,13 @@ void place_current_thread(ThreadRole role, u32 index) {
     if (role != ThreadRole::Aux)
       if (const int e = pthread_setschedparam(pthread_self(), want, &sp))
         std::fprintf(stderr, "thread layout: scheduling policy %d/%d for role %d not set: %s\n", want, sp.sched_priority, static_cast<int>(role), std::strerror(e));
+  }
+#elif defined(_WIN32)
+  (void)index;
+  if (role == ThreadRole::Emu && thread_layout_on()) {
+    const auto& performance = cpu_sets().performance;
+    if (!SetThreadSelectedCpuSets(GetCurrentThread(), performance.data(), static_cast<ULONG>(performance.size())))
+      std::fprintf(stderr, "thread layout: performance CPU sets unavailable (Win32 error %lu)\n", GetLastError());
   }
 #else
   (void)role; (void)index;

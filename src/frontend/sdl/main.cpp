@@ -2143,7 +2143,11 @@ static int run(int argc, char** argv) {
     const std::string tl = cfg.str("emu.thread_layout", "auto");
     const bool on = (tl == "on" || tl == "auto") && !std::getenv("DS_NO_THREAD_LAYOUT");
     ds::set_thread_layout(on);
+#if defined(_WIN32)
+    VLOG("thread layout: %s\n", ds::thread_layout_on() ? "performance CPU sets for emulation" : "free");
+#else
     VLOG("thread layout: %s\n", on ? "pinned" : "free");
+#endif
   }
 
   NDS nds;
@@ -3180,6 +3184,12 @@ sdl_ready:
   // DS_GPU_KWORKERS=N: the kernel's GPU job kworkers at SCHED_FIFO N while the game runs (host_hold.h).
   ds::sdl::GpuJobWorkers gpu_kworkers;
   if (const char* e = std::getenv("DS_GPU_KWORKERS"); e && std::atoi(e) > 0) std::fprintf(stderr, "gpu kworkers: %d raised to SCHED_FIFO %d\n", gpu_kworkers.start(std::atoi(e)), std::atoi(e));
+#if defined(_WIN32)
+  if (cfg.str("emu.realtime", "rr") != "off" && !std::getenv("DS_EMU_OTHER")) {
+    if (!SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL))
+      VLOG("thread priority: Win32 error %lu\n", GetLastError());
+  }
+#endif
   ds::sdl::Lid lid;
   if (!replay) lid.open();
   // The host's battery, read every 2 s (sysfs; cheap). Never under --record/--replay: the guest would
@@ -3341,6 +3351,10 @@ sdl_ready:
   // polling governor is in charge.
   {
     const std::string pacing = cfg.str("emu.pacing", "auto");
+#if defined(_WIN32)
+    pacer.set_busy_wait(pacing == "busy");
+    VLOG("pacing: %s\n", pacer.busy_wait() ? "busy-wait" : "sleep to the deadline");
+#else
     std::string gov;
     const bool polls = ds::sdl::host_governor_polls(&gov);
     const bool busy = pacing == "busy" || (pacing != "sleep" && pacing != "off" && polls);
@@ -3349,6 +3363,7 @@ sdl_ready:
                    polls ? gov.c_str() : ds::sdl::cpu_governor().c_str(),
                    pacing == "busy" ? ", asked for" : ": it decides by polling load");
     else VLOG("pacing: sleep to the deadline (governor %s)\n", ds::sdl::cpu_governor().c_str());
+#endif
   }
   // emu.rt_relief (default on): stay under the kernel's RT bandwidth cap
   // (sched_rt_runtime_us/period_us). The kernel's lump reclaim would show as
