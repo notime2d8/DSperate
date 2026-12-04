@@ -3,7 +3,9 @@ add_executable(dsperate main.cpp save_file.cpp config.cpp features.cpp display.c
 if(WIN32)
   target_sources(dsperate PRIVATE platform_win32.cpp windows.rc)
   target_compile_definitions(dsperate PRIVATE SDL_MAIN_HANDLED)
-  target_link_options(dsperate PRIVATE -municode)
+  # run() keeps about 3.5 MB of frontend state on the main thread's stack (Linux gives 8 MB; a Windows
+  # exe reserves 1 MB by default and dsperate.exe died at start with 0xC00000FD in __chkstk). Reserve 16 MB.
+  target_link_options(dsperate PRIVATE -municode -Wl,--stack,16777216)
 else()
   target_sources(dsperate PRIVATE lid.cpp mic_alsa.cpp dmaheap.cpp display_drm.cpp display_disp.cpp display_fbdev.cpp
     gpu_present.cpp video/present_vk_import.cpp)
