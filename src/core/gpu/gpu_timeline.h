@@ -8,6 +8,9 @@
 // A stream frame's way to the raster, on the same clock: J_swap (a: the display line of the SWAP_BUFFERS), J_post (the
 // render at line 215 posts the frame), J_start and J_list (a: polygons) on the submit thread, then the raster's R_submit.
 #pragma once
+#if defined(_WIN32)
+#include <chrono>
+#endif
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
@@ -19,7 +22,13 @@
 namespace ds::gpu::tl {
 inline std::FILE* file() { static std::FILE* const f = [] { const char* p = std::getenv("DS_GPU_TIMELINE"); return p && *p ? std::fopen(p, "w") : nullptr; }(); return f; }
 inline bool on() { return file() != nullptr; }
+#if defined(_WIN32)
+inline unsigned long long now() {
+  return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+#else
 inline unsigned long long now() { timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return static_cast<unsigned long long>(ts.tv_sec) * 1000000000ull + static_cast<unsigned long long>(ts.tv_nsec); }
+#endif
 inline void ev(const char* tag, unsigned long long a = 0, unsigned long long b = 0, unsigned id = 0) {
   std::FILE* const f = file();
   if (!f) return;

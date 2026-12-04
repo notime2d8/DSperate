@@ -5,6 +5,7 @@
 // -- including the malformed ones -- can be produced on purpose. This is the
 // component where a bug hands back a silently corrupt ROM rather than an
 // error, so the failure cases carry as much weight as the happy ones.
+#include "temp_dir.h"
 #include "core/cart/cart.h"
 #include "core/cart/zip.h"
 #include "core/cart/zip_cache.h"
@@ -437,8 +438,7 @@ static bool exists(const std::string& p) { struct stat st{}; return stat(p.c_str
 static long mtime_of(const std::string& p) { struct stat st{}; return stat(p.c_str(), &st) == 0 ? long(st.st_mtime) : -1; }
 
 void test_cache() {
-  char tmpl[] = "/tmp/dsperate-zipcache-XXXXXX";
-  const std::string dir = mkdtemp(tmpl);
+  const std::string dir = ds::test::temp_dir("dsperate-zipcache-");
   const std::vector<u8> rom = make_rom(kKnownCode, 0, 0x4321, 0x5C);   // not a page multiple
   std::string err;
 
@@ -562,7 +562,7 @@ void test_cache() {
   // when it does not, and a cancel still fails as "cancelled".
   {
     const std::string sub = dir + "/mem";
-    mkdir(sub.c_str(), 0755);
+    CHECK(std::filesystem::create_directory(sub));
     Zip z; z.add("m.nds", rom, 8); z.finish();
     const std::string path = write_temp_zip(sub, "m.zip", z);
     cart::ZipOpen fits; fits.in_memory = true; fits.mem_available = cart::MEMORY_HEADROOM + rom.size();
@@ -594,6 +594,7 @@ void test_cache() {
     cart::ZipOpen c; c.in_memory = true; c.mem_available = ~0ull >> 1; c.cancel = &cancel;
     CHECK(!cart::open_zip(path, c, err) && err == "cancelled" && !c.in_ram);
   }
+#if !defined(_WIN32)
   // An unwritable directory falls back to the configured one, then fails.
   {
     const std::string ro = dir + "/ro";
@@ -612,9 +613,10 @@ void test_cache() {
     }
     chmod(ro.c_str(), 0755);
   }
-  // Leave nothing behind.
-  const int rc = std::system(("rm -rf '" + dir + "'").c_str());
-  CHECK(rc == 0);
+#endif
+  std::error_code cleanup;
+  std::filesystem::remove_all(std::filesystem::u8path(dir), cleanup);
+  CHECK(!cleanup);
 }
 
 int main() {

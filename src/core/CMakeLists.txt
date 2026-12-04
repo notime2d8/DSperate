@@ -174,7 +174,7 @@ target_sources(dsperate_core PRIVATE gpu/vk/vk_device.cpp gpu/vk/vk_lean.cpp gpu
 # The OpenGL ES 3.1 raster (gpu/gl/gl_lean.cpp): libEGL / libGLESv2 are
 # dlopen'd and the GLSL ES sources linked in as text (gl_shaders.cpp), so it
 # builds everywhere with no headers; Raster3D::create tries it after Vulkan.
-option(DSPERATE_GLES "Build the OpenGL ES 3D raster (for devices without Vulkan)" ON)
+option(DSPERATE_GLES "Build the OpenGL ES 3D raster (for devices without Vulkan)" ${_linux_default})
 if(DSPERATE_GLES)
   target_sources(dsperate_core PRIVATE gpu/gl/gl_api.cpp gpu/gl/gl_shaders.cpp gpu/gl/gl_lean.cpp)
   set_property(SOURCE gpu/gl/gl_shaders.cpp APPEND PROPERTY COMPILE_DEFINITIONS

@@ -40,6 +40,13 @@ bool retired(const std::string& key) {
 } // namespace
 
 std::string Config::dir() {
+#if defined(_WIN32)
+  const wchar_t* appdata = _wgetenv(L"APPDATA");
+  const auto dir = (appdata && *appdata ? std::filesystem::path(appdata) : std::filesystem::current_path()) / "DSperate";
+  std::error_code ec;
+  std::filesystem::create_directories(dir / "games", ec);
+  return dir.u8string();
+#else
   std::string base;
   if (const char* x = std::getenv("XDG_CONFIG_HOME"); x && *x) base = x;
   else if (const char* h = std::getenv("HOME"); h && *h) base = std::string(h) + "/.config";
@@ -49,6 +56,7 @@ std::string Config::dir() {
   ::mkdir(d.c_str(), 0755);
   ::mkdir((d + "/games").c_str(), 0755);
   return d;
+#endif
 }
 
 std::string Config::game_path_code(const char code[4]) {
@@ -138,7 +146,13 @@ bool Config::flag(const std::string& key, bool def) const {
 bool Config::store(const std::string& file, const std::string& key, const std::string& value) {
   // Through a link to the file it names: the replacement must not take the link's place.
   std::string path = file;
+#if defined(_WIN32)
+  std::error_code ec;
+  const auto canonical = std::filesystem::canonical(std::filesystem::u8path(file), ec);
+  if (!ec) path = canonical.u8string();
+#else
   if (char* real = ::realpath(file.c_str(), nullptr)) { path = real; std::free(real); }
+#endif
   std::string sec, name;
   split_key(key, sec, name);
   std::vector<std::string> lines;

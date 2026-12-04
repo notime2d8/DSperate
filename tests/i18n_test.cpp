@@ -3,6 +3,8 @@
 // locale names, and switching between built-in and user catalogs. Also loads
 // every built-in catalog, so a broken po/*.po fails here rather than on a
 // device.
+#include "temp_dir.h"
+#include "core/host_environment.h"
 #include "frontend/i18n/i18n.h"
 #include "check.h"
 
@@ -138,17 +140,17 @@ void test_normalise() {
   CHECK(i18n::normalise("C.UTF-8") == "");
   CHECK(i18n::normalise("") == "");
 
-  unsetenv("LANGUAGE"); unsetenv("LC_ALL"); unsetenv("LC_MESSAGES"); unsetenv("LANG");
+  ds::set_host_env("LANGUAGE", nullptr); ds::set_host_env("LC_ALL", nullptr); ds::set_host_env("LC_MESSAGES", nullptr); ds::set_host_env("LANG", nullptr);
   CHECK(i18n::from_environment() == "");
-  setenv("LANG", "C.UTF-8", 1);
+  ds::set_host_env("LANG", "C.UTF-8", 1);
   CHECK(i18n::from_environment() == "");
-  setenv("LANG", "de_DE.UTF-8", 1);
+  ds::set_host_env("LANG", "de_DE.UTF-8", 1);
   CHECK(i18n::from_environment() == "de_DE");
-  setenv("LC_ALL", "fr_FR.UTF-8", 1);
+  ds::set_host_env("LC_ALL", "fr_FR.UTF-8", 1);
   CHECK(i18n::from_environment() == "fr_FR");
-  setenv("LANGUAGE", ":ja:en", 1);   // gettext's list, first wins
+  ds::set_host_env("LANGUAGE", ":ja:en", 1);   // gettext's list, first wins
   CHECK(i18n::from_environment() == "ja");
-  unsetenv("LANGUAGE"); unsetenv("LC_ALL"); unsetenv("LANG");
+  ds::set_host_env("LANGUAGE", nullptr); ds::set_host_env("LC_ALL", nullptr); ds::set_host_env("LANG", nullptr);
 }
 
 void write(const std::string& path, const std::string& text) {
@@ -165,8 +167,8 @@ void test_switching() {
   CHECK(!builtin.empty() && builtin[0].code == "en");
   for (const auto& l : builtin) CHECK(!l.user);
 
-  char tmpl[] = "/tmp/dsperate_i18n_XXXXXX";
-  const char* d = mkdtemp(tmpl);
+  const auto temp = ds::test::temp_dir("dsperate-i18n-");
+  const char* d = temp.c_str();
   CHECK(d);
   const std::string dir = d;
   write(dir + "/fr.po",
@@ -205,10 +207,10 @@ void test_switching() {
   CHECK(std::strcmp(i18n::tr("SAVE STATE"), "SPEICHERN") == 0);
   CHECK(std::strcmp(kept, "SAUVEGARDER") == 0);   // a pointer from before the switch still reads
 
-  setenv("LANG", "fr_FR.UTF-8", 1);
+  ds::set_host_env("LANG", "fr_FR.UTF-8", 1);
   CHECK(i18n::set_language("auto"));
   CHECK(i18n::language() == "fr");
-  unsetenv("LANG");
+  ds::set_host_env("LANG", nullptr);
   CHECK(i18n::set_language("auto"));    // nothing in the environment: English
   CHECK(i18n::language() == "en");
 
@@ -229,7 +231,7 @@ void test_switching() {
 
   i18n::set_user_dir("");
   CHECK(i18n::set_language("en"));
-  std::system(("rm -rf '" + dir + "'").c_str());
+  std::filesystem::remove_all(std::filesystem::u8path(dir));
 }
 
 }  // namespace

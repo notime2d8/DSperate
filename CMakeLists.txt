@@ -16,9 +16,15 @@ option(DSPERATE_NEON     "Build NEON renderer kernels (AArch64 or ARMv7+NEON)"  
 option(DSPERATE_TESTS    "Build unit tests"                                       ON)
 option(DSPERATE_HEADLESS "Build the headless frontend"                            ON)
 option(DSPERATE_SDL      "Build the SDL2 frontend (off when SDL2 is not found)"   ON)
-option(DSPERATE_WAYLAND  "Build the Wayland dmabuf scanout tier (off when SDL2 has no Wayland)" ON)
-option(DSPERATE_CHEEVOS  "Build RetroAchievements support"                  ON)
-option(DSPERATE_NET      "Build the Wi-Fi transports (local wireless over the LAN)" ON)
+if(WIN32)
+  set(_linux_default OFF)
+  add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)
+else()
+  set(_linux_default ON)
+endif()
+option(DSPERATE_WAYLAND  "Build the Wayland dmabuf scanout tier (off when SDL2 has no Wayland)" ${_linux_default})
+option(DSPERATE_CHEEVOS  "Build RetroAchievements support"                  ${_linux_default})
+option(DSPERATE_NET      "Build the Wi-Fi transports (local wireless over the LAN)" ${_linux_default})
 option(DSPERATE_LITE     "Build the SDL frontend as the Lite profile alone (frontend/sdl/features.h): no RetroAchievements either" OFF)
 if(DSPERATE_LITE)
   set(DSPERATE_CHEEVOS OFF)
@@ -35,7 +41,8 @@ endif()
 
 # JIT and NEON kernels are gated separately: an ARMv7 host gets NEON kernels
 # with its own JIT backend, a non-ARM host gets neither.
-if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
+string(TOLOWER "${CMAKE_SYSTEM_PROCESSOR}" _ds_processor)
+if(_ds_processor MATCHES "^(aarch64|arm64)$")
   set(DSPERATE_HOST_AARCH64 ON)
   set(DSPERATE_HOST_ARM32 OFF)
 elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm|armv7|armv7l|armv7a|armhf)$")
@@ -98,6 +105,9 @@ endif()
 # tied to compiler version and flags, which MANIFEST's fingerprint records.
 set(DSPERATE_PGO "OFF" CACHE STRING "Profile-guided optimisation: OFF | generate | use")
 set_property(CACHE DSPERATE_PGO PROPERTY STRINGS OFF generate use)
+if(WIN32 AND NOT DSPERATE_PGO STREQUAL "OFF")
+  message(FATAL_ERROR "Windows builds require DSPERATE_PGO=OFF (the profiles are GCC/Linux profiles)")
+endif()
 # pgo/<arch>-gcc<version>/ wins over pgo/<arch>/ when present, so other GCC
 # versions can carry their own profile.
 set(_ds_pgo_default "${CMAKE_SOURCE_DIR}/pgo/${CMAKE_SYSTEM_PROCESSOR}")
@@ -157,7 +167,11 @@ endif()
 # LTO every test executable redid the whole program's optimisation at its link
 # (20 of the sanitizer job's 22 minutes).
 if(NOT DEFINED CMAKE_INTERPROCEDURAL_OPTIMIZATION)
-  set(CMAKE_INTERPROCEDURAL_OPTIMIZATION ON)
+  if(WIN32)
+    set(CMAKE_INTERPROCEDURAL_OPTIMIZATION OFF)
+  else()
+    set(CMAKE_INTERPROCEDURAL_OPTIMIZATION ON)
+  endif()
 endif()
 
 add_compile_options(-Wall -Wextra -Wno-unused-parameter)

@@ -14,11 +14,20 @@
   "\t.incbin \"" DSPERATE_DSI_FONT_DIR "/" file "\"\n" \
   "\t.globl " sym "_end\n" sym "_end:\n"
 __asm__(
+#if defined(_WIN32)
+  "\t.section .rdata,\"dr\"\n"
+#else
   "\t.section .rodata.dsperate_dsi_font,\"a\",%progbits\n"
+#endif
   DSPERATE_FONT_BLOB("dsperate_dsi_font", "TWLFontTable.dat")
   DSPERATE_FONT_BLOB("dsperate_dsi_font_cn", "TWLFontTable-cn.dat")
   DSPERATE_FONT_BLOB("dsperate_dsi_font_kr", "TWLFontTable-kr.dat")
-  "\t.previous\n");
+#if defined(_WIN32)
+  "\t.text\n"
+#else
+  "\t.previous\n"
+#endif
+);
 extern "C" const ds::u8 dsperate_dsi_font_begin[], dsperate_dsi_font_end[];
 extern "C" const ds::u8 dsperate_dsi_font_cn_begin[], dsperate_dsi_font_cn_end[];
 extern "C" const ds::u8 dsperate_dsi_font_kr_begin[], dsperate_dsi_font_kr_end[];

@@ -164,7 +164,7 @@ struct Accum {
 // The probe clock: the ARM generic counter read directly (cntvct_el0, one
 // instruction) where there is one, since clock_gettime through the vDSO is
 // what made DS_PROFILE cost 4-6 ms a frame on the A55. Nanoseconds either way.
-#if defined(__aarch64__)
+#if defined(__aarch64__) && !defined(_WIN32)
 namespace detail { extern u64 cnt_mul; }   // ns per tick, 32.32
 inline u64 now_ns() {
   u64 t;

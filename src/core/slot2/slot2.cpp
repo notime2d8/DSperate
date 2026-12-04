@@ -274,6 +274,11 @@ template <class S> void GameCart::sync(S& s) {
   }
 }
 
+#if defined(_WIN32)
+template void GameCart::sync<state::Writer>(state::Writer&);
+template void GameCart::sync<state::Reader>(state::Reader&);
+#endif
+
 std::unique_ptr<GameCart> load_game_with_save(const std::string& rom_path, std::vector<u8> save, std::string& err) {
   std::ifstream f(rom_path, std::ios::binary | std::ios::ate);
   if (!f) { err = "cannot open " + rom_path; return nullptr; }

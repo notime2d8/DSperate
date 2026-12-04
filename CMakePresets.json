@@ -9,6 +9,19 @@
       "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
     },
     {
+      "name": "windows-arm64",
+      "displayName": "Windows ARM64 (llvm-mingw)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/windows-arm64",
+      "toolchainFile": "${sourceDir}/cmake/windows-arm64-llvm-mingw.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "DSPERATE_JIT": "OFF",
+        "DSPERATE_SDL": "OFF",
+        "DSPERATE_VULKAN": "OFF"
+      }
+    },
+    {
       "name": "arm32-cross",
       "displayName": "Linux ARMv7 (armhf) cross build (run under qemu-arm-static or on device)",
       "generator": "Ninja",
@@ -27,6 +40,7 @@
   ],
   "buildPresets": [
     { "name": "host",          "configurePreset": "host" },
+    { "name": "windows-arm64", "configurePreset": "windows-arm64" },
     { "name": "aarch64-cross", "configurePreset": "aarch64-cross" },
     { "name": "arm32-cross",   "configurePreset": "arm32-cross" }
   ],

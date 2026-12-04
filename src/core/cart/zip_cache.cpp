@@ -14,17 +14,35 @@
 #include <sstream>
 #include <sys/stat.h>
 #include <unistd.h>
+#if defined(_WIN32)
+#include <filesystem>
+#include <io.h>
+#include <sys/utime.h>
+#else
 #include <utime.h>
+#endif
 
 namespace ds::cart {
 namespace {
 
 std::string dir_of(const std::string& path) {
-  const size_t slash = path.find_last_of('/');
+  const size_t slash = path.find_last_of(
+#if defined(_WIN32)
+      "/\\"
+#else
+      "/"
+#endif
+  );
   return slash == std::string::npos ? "." : (slash == 0 ? "/" : path.substr(0, slash));
 }
 std::string stem_of(const std::string& path) {
-  const size_t slash = path.find_last_of('/');
+  const size_t slash = path.find_last_of(
+#if defined(_WIN32)
+      "/\\"
+#else
+      "/"
+#endif
+  );
   std::string base = slash == std::string::npos ? path : path.substr(slash + 1);
   const size_t dot = base.find_last_of('.');
   return dot == std::string::npos || dot == 0 ? base : base.substr(0, dot);
@@ -33,8 +51,14 @@ std::string stem_of(const std::string& path) {
 // Canonical path for the tag: the sweep must find the archive an image came
 // from, and the fallback directory holds images from anywhere.
 std::string canonical(const std::string& path) {
+#if defined(_WIN32)
+  std::error_code ec;
+  auto native = std::filesystem::canonical(std::filesystem::u8path(path), ec);
+  if (!ec) return native.u8string();
+#else
   char buf[PATH_MAX];
   if (const char* r = realpath(path.c_str(), buf)) return r;
+#endif
   return path;
 }
 
@@ -86,8 +110,14 @@ bool file_size(const std::string& path, u64& size) {
 bool choose_cache(const std::string& zip_path, const std::string& fallback, std::string& path, std::string& err) {
   for (const std::string& dir : {dir_of(zip_path) + "/.dsperate", fallback}) {
     if (dir.empty()) continue;
+#if defined(_WIN32)
+    std::error_code ec;
+    std::filesystem::create_directory(std::filesystem::u8path(dir), ec);
+    if (!ec && _access(dir.c_str(), 2) == 0) { path = dir + "/" + stem_of(zip_path) + ".nds"; return true; }
+#else
     mkdir(dir.c_str(), 0755);   // may exist; the access check below is the test
     if (access(dir.c_str(), W_OK | X_OK) == 0) { path = dir + "/" + stem_of(zip_path) + ".nds"; return true; }
+#endif
   }
   err = "cannot write beside " + zip_path + " and no cache directory is configured";
   return false;
@@ -252,7 +282,14 @@ std::unique_ptr<RomSource> open_zip(const std::string& path, ZipOpen& how, std::
     FileSink sink{f, how.cancel};
     const bool ok = inflate_entry(zip, size, e, file_sink, &sink, how.progress, how.progress_user, err);
     bool flushed = ok;
-    if (ok) { flushed = std::fflush(f) == 0 && fsync(fileno(f)) == 0; if (!flushed) err = "cannot write " + part + ": " + std::strerror(errno); }
+    if (ok) {
+#if defined(_WIN32)
+      flushed = std::fflush(f) == 0 && _commit(_fileno(f)) == 0;
+#else
+      flushed = std::fflush(f) == 0 && fsync(fileno(f)) == 0;
+#endif
+      if (!flushed) err = "cannot write " + part + ": " + std::strerror(errno);
+    }
     std::fclose(f);
     if (!ok || !flushed) {
       std::remove(part.c_str());

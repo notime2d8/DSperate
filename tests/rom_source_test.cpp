@@ -4,6 +4,7 @@
 // RomSource: a mapped file and the same bytes in memory must be
 // indistinguishable, including where the card's padding shows -- past the
 // image, and across the partial last page mmap would zero-fill.
+#include "temp_dir.h"
 #include "core/cart/rom_source.h"
 
 #include <cstdio>
@@ -27,11 +28,11 @@ static std::vector<u8> pattern(size_t n, u32 seed) {
 }
 
 static std::string write_temp(const std::vector<u8>& bytes) {
-  char name[] = "/tmp/dsperate-romsrc-XXXXXX";
-  const int fd = mkstemp(name);
-  CHECK(fd >= 0);
-  CHECK(write(fd, bytes.data(), bytes.size()) == static_cast<ssize_t>(bytes.size()));
-  close(fd);
+  const std::string name = ds::test::temp_dir("dsperate-romsrc-") + "/test.nds";
+  FILE* file = std::fopen(name.c_str(), "wb");
+  if (!file) std::abort();
+  CHECK(std::fwrite(bytes.data(), 1, bytes.size(), file) == bytes.size());
+  CHECK(std::fclose(file) == 0);
   return name;
 }
 
@@ -69,7 +70,8 @@ int main() {
     CHECK(tail[0xD21] == 0xFF && tail[0xFFF] == 0xFF);
     CHECK(mapped->page(0x5000)[0] == 0xFF && mapped->page(0x7FFF)[0x7FF] == 0xFF);
     CHECK(mapped->read32(rom.size() - 2) == ((0xFFFFu << 16) | rom[rom.size() - 2] | (rom[rom.size() - 1] << 8)));
-    unlink(path.c_str());
+    mapped.reset();
+    std::filesystem::remove_all(std::filesystem::u8path(path).parent_path());
   }
   // 2. A page-multiple size, exactly the padded size: no tail, no 0xFF page reachable.
   {
@@ -80,7 +82,8 @@ int main() {
     CHECK(mapped);
     CHECK(mapped->mask() == 0x7FFF);
     compare(*mapped, *RomSource::from_memory(rom), "aligned");
-    unlink(path.c_str());
+    mapped.reset();
+    std::filesystem::remove_all(std::filesystem::u8path(path).parent_path());
   }
   // 3. A range inside a larger file (a stored zip entry), at an offset that
   //    is not page-aligned.
@@ -97,7 +100,8 @@ int main() {
     compare(*mapped, *RomSource::from_memory(rom), "range");
     CHECK(!RomSource::map_file(path, 0x1234, file.size(), err) && !err.empty());   // runs past the end
     CHECK(!RomSource::map_file(path, file.size() + 1, 0, err));
-    unlink(path.c_str());
+    mapped.reset();
+    std::filesystem::remove_all(std::filesystem::u8path(path).parent_path());
   }
   // 4. patch(): the overlay page is served afterwards, the neighbours are not touched.
   {
@@ -114,7 +118,8 @@ int main() {
     CHECK(std::memcmp(mapped->page(0x5000), rom.data() + 0x5000, 0x1000) == 0);
     u8 b[8]; mapped->read(0x4000, b, 8);
     CHECK(std::memcmp(b, "encryObj", 8) == 0);
-    unlink(path.c_str());
+    mapped.reset();
+    std::filesystem::remove_all(std::filesystem::u8path(path).parent_path());
   }
   // 5. Missing file.
   {

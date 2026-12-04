@@ -1,13 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The battery save's file (frontend/sdl/save_file): which of .sav, .dsv and
 // .srm are there, which is newest, and RetroArch's rzip read back.
+#include "temp_dir.h"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
 #include <sys/stat.h>
+#if defined(_WIN32)
+#include <sys/utime.h>
+#else
 #include <sys/time.h>
+#endif
 #include <unistd.h>
 
 #include "check.h"
@@ -22,8 +27,13 @@ void put(const std::string& path, const std::vector<uint8_t>& d, time_t mtime) {
   CHECK(f);
   CHECK(std::fwrite(d.data(), 1, d.size(), f) == d.size());
   std::fclose(f);
+#if defined(_WIN32)
+  _utimbuf times{mtime, mtime};
+  CHECK(_utime(path.c_str(), &times) == 0);
+#else
   timeval tv[2] = {{mtime, 0}, {mtime, 0}};
   CHECK(utimes(path.c_str(), tv) == 0);
+#endif
 }
 void le(std::vector<uint8_t>& o, uint64_t v, int n) { for (int i = 0; i < n; ++i) o.push_back(static_cast<uint8_t>(v >> (8 * i))); }
 // RetroArch's layout, chunked as it chunks.
@@ -45,10 +55,10 @@ std::vector<uint8_t> rzip(const std::vector<uint8_t>& plain, uint32_t chunk) {
 } // namespace
 
 int main() {
-  char tmpl[] = "/tmp/dsperate_save_file_XXXXXX";
-  CHECK(mkdtemp(tmpl));
+  const auto temp = ds::test::temp_dir("dsperate-save-file-");
+  const char* tmpl = temp.c_str();
   const std::string dir = tmpl, saves = dir + "/saves", roms = dir + "/roms";
-  CHECK(mkdir(saves.c_str(), 0755) == 0 && mkdir(roms.c_str(), 0755) == 0);
+  CHECK(std::filesystem::create_directory(saves) && std::filesystem::create_directory(roms));
 
   std::vector<uint8_t> game(512 * 1024);
   for (size_t i = 0; i < game.size(); ++i) game[i] = static_cast<uint8_t>(i * 7 + (i >> 9));

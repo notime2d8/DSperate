@@ -7,12 +7,21 @@
 
 // The directory comes from CMake (DSPERATE_ANALOG_DB_DIR), absolute.
 __asm__(
+#if defined(_WIN32)
+  "\t.section .rdata,\"dr\"\n"
+#else
   "\t.section .rodata.dsperate_analog_db,\"a\",%progbits\n"
+#endif
   "\t.balign 4\n"
   "\t.globl dsperate_analog_db_begin\ndsperate_analog_db_begin:\n"
   "\t.incbin \"" DSPERATE_ANALOG_DB_DIR "/usrcheat-analog.dat\"\n"
   "\t.globl dsperate_analog_db_end\ndsperate_analog_db_end:\n"
-  "\t.previous\n");
+#if defined(_WIN32)
+  "\t.text\n"
+#else
+  "\t.previous\n"
+#endif
+);
 extern "C" const ds::u8 dsperate_analog_db_begin[], dsperate_analog_db_end[];
 
 namespace ds::cheat {

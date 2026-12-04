@@ -4,6 +4,7 @@
 // What loading a save state may and may not do to the player's data: a load
 // that fails part way leaves the machine as it was, a load never marks the
 // battery save as needing a write, and a file is replaced whole or not at all.
+#include "temp_dir.h"
 #include "core/nds.h"
 #include "core/cart/cart.h"
 #include "core/safe_file.h"
@@ -93,8 +94,8 @@ std::string slurp(const std::string& path) {
 }
 
 void test_atomic_write() {
-  char dir[] = "/tmp/dsperate-safe-XXXXXX";
-  CHECK(mkdtemp(dir));
+  const auto temp = ds::test::temp_dir("dsperate-safe-");
+  const char* dir = temp.c_str();
   const std::string path = std::string(dir) + "/game.sav", bak = path + ".prestate.bak";
   std::string err;
   CHECK(write_file_atomic(path, "one", 3, err));

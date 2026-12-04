@@ -52,7 +52,11 @@ FatVolume::Stamp fat_stamp(s64 t) {
 #ifdef _WIN32
   localtime_s(&lt, &tt);
 #else
+#if defined(_WIN32)
+  localtime_s(&lt, &tt);
+#else
   localtime_r(&tt, &lt);
+#endif
 #endif
   FatVolume::Stamp s;
   int year = lt.tm_year + 1900;

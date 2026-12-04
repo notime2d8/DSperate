@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "core/host_environment.h"
 #include "core/nds.h"
 #include "core/cpu/idle_loop.h"
 #include <cstdlib>
@@ -12,7 +13,7 @@ static u64 fired_at = 0;
 static void on_event(NDS& nds, u32 param) { ++fired; fired_at = nds.sched.now(); CHECK(param == 7); }
 
 int main() {
-  setenv("DS_IDLE_CHECK", "1", 1);
+  ds::set_host_env("DS_IDLE_CHECK", "1", 1);
   NDS nds;
   nds.sched.schedule(EventId::Dma, 1000, on_event, 7);
   nds.run_frame();

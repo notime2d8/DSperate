@@ -401,8 +401,12 @@ static void CipherSw(state_t* state, const uint8_t RoundKey[AES_keyExpSize])
  * reader run whole titles through this, a block at a time. */
 #if defined(__aarch64__) && defined(__GNUC__)
 #include <arm_neon.h>
+#if defined(_WIN32)
+#include <windows.h>
+#else
 #include <sys/auxv.h>
 #define HWCAP_AES_BIT (1UL << 3)
+#endif
 __attribute__((target("+crypto")))
 static void CipherHw(state_t* state, const uint8_t* rk)
 {
@@ -411,7 +415,13 @@ static void CipherHw(state_t* state, const uint8_t* rk)
   s = veorq_u8(vaeseq_u8(s, vld1q_u8(rk + (Nr - 1) * 16)), vld1q_u8(rk + Nr * 16));
   vst1q_u8((uint8_t*)state, s);
 }
-static int hw_detect(void) { return (getauxval(AT_HWCAP) & HWCAP_AES_BIT) != 0; }
+static int hw_detect(void) {
+#if defined(_WIN32)
+  return IsProcessorFeaturePresent(PF_ARM_V8_CRYPTO_INSTRUCTIONS_AVAILABLE) != 0;
+#else
+  return (getauxval(AT_HWCAP) & HWCAP_AES_BIT) != 0;
+#endif
+}
 #elif defined(__x86_64__) && defined(__GNUC__)
 #include <wmmintrin.h>
 __attribute__((target("aes,sse2")))

@@ -114,7 +114,7 @@ const char* const count_names[] = {"3d polygon lines", "3d span pixels", "3d res
 static_assert(sizeof(count_names) / sizeof(*count_names) == C_COUNT,
               "count_names must have exactly one entry per Counter enumerator");
 
-#if defined(__aarch64__)
+#if defined(__aarch64__) && !defined(_WIN32)
 namespace detail {
 u64 cnt_mul = [] {
   u64 f;

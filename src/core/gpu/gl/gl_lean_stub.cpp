@@ -11,7 +11,6 @@ vk::GpuPoly* Lean::poly_buffer() { return nullptr; }
 vk::GpuVert* Lean::vert_buffer() { return nullptr; }
 u32* Lean::texel_buffer(u32* cap) { if (cap) *cap = 0; return nullptr; }
 vk::GpuPost* Lean::post_buffer() { return nullptr; }
-u32* Lean::span_buffer() { return nullptr; }
 bool Lean::submit(u32, u32, u32, const vk::GpuFrame&) { return false; }
 void Lean::wait() {}
 void Lean::wait_all() {}

@@ -3,6 +3,7 @@
 //
 // Headless frontend: boots the BIOS/firmware (and optionally a ROM), runs N
 // frames, optionally tracing instructions or dumping frames/audio.
+#include "core/host_environment.h"
 #include "core/gpu/colour.h"
 #include "core/nds.h"
 #include "core/safe_file.h"
@@ -39,6 +40,9 @@
 #include <vector>
 #include <algorithm>
 #include <chrono>
+#if defined(_WIN32)
+#include <filesystem>
+#endif
 #include <sys/stat.h>   // output_path_safe; not only with the network code below
 #include <thread>
 #if DSPERATE_NET
@@ -187,8 +191,13 @@ bool output_path_safe(const char* opt, const char* path, const char* const* inpu
   if (stat(path, &out) != 0) return true;   // a new file
   if (!S_ISREG(out.st_mode)) return true;   // /dev/null, a pipe
   for (size_t k = 0; k < n_inputs; ++k) {
+#if defined(_WIN32)
+    std::error_code ec;
+    if (inputs[k] && std::filesystem::equivalent(std::filesystem::u8path(inputs[k]), std::filesystem::u8path(path), ec)) {
+#else
     struct stat in;
     if (inputs[k] && stat(inputs[k], &in) == 0 && in.st_dev == out.st_dev && in.st_ino == out.st_ino) {
+#endif
       std::fprintf(stderr, "%s %s: that file is an input of this run; not overwriting it\n", opt, path);
       return false;
     }
@@ -215,8 +224,14 @@ void entry_snap_cb(ds::CpuContext& cpu, ds::u32, void* user) {
   if (cpu.hot.regs[15] - (cpu.thumb() ? 4 : 8) != s->pc[i] || s->hits[i] >= 4) return;
   ds::NDS& n = *s->nds;
   const std::string d = s->dir + "/" + (i ? "arm7_" : "arm9_") + std::to_string(s->hits[i]++);
+#if defined(_WIN32)
+  std::error_code ec;
+  std::filesystem::create_directories(std::filesystem::u8path(d), ec);
+  if (ec) return;
+#else
   std::string mk = "mkdir -p '" + d + "'";
   if (std::system(mk.c_str()) != 0) return;
+#endif
   write_blob(d + "/main.bin", n.bus.main_ram.get(), n.bus.main_ram_size());
   write_blob(d + "/swram.bin", n.bus.shared_wram.get(), ds::mem::Bus::SHARED_WRAM_SIZE);
   write_blob(d + "/wram7.bin", n.bus.arm7_wram.get(), ds::mem::Bus::ARM7_WRAM_SIZE);
@@ -379,10 +394,10 @@ int main(int argc, char** argv) {
       // (the 2D side repeated, the 3D layer at full scale through the split merge); records as dsperate-research's
       // DeSmuME harness --dump-screens: 256N x 192N words a screen, top then bottom, r | g << 8 | b << 16 | 31 << 24, RGB666
       screens_scaled_path = argv[++i];
-      setenv("DS_LEAN_FINE", "1", 1); setenv("DS_SPLIT3D", "present", 1);
-      if (!std::getenv("DS_GPU_NOLAG")) setenv("DS_GPU_NOLAG", "1", 1);   // each frame's own record, not the lag rule's
+      ds::set_host_env("DS_LEAN_FINE", "1", 1); ds::set_host_env("DS_SPLIT3D", "present", 1);
+      if (!std::getenv("DS_GPU_NOLAG")) ds::set_host_env("DS_GPU_NOLAG", "1", 1);   // each frame's own record, not the lag rule's
     }
-    else if (arg("--dump-3d-fine")) { fine3d_path = argv[++i]; setenv("DS_LEAN_FINE", "1", 1); }   // FILE: with --gpu3d --gpu3d-scale N, the GPU raster's record at its own scale (256N x 192N words a frame; a frame without one is written as zeros)
+    else if (arg("--dump-3d-fine")) { fine3d_path = argv[++i]; ds::set_host_env("DS_LEAN_FINE", "1", 1); }   // FILE: with --gpu3d --gpu3d-scale N, the GPU raster's record at its own scale (256N x 192N words a frame; a frame without one is written as zeros)
     else if (arg("--dump-gpu-frame", 2)) { gpu_dump_frame = std::atol(argv[++i]); gpu_dump_path = argv[++i]; }   // N FILE: frame N's polygon list in the GPU raster's layout (vk_dump.h)
 
     else if (arg("--hash-frames")) hash_frames = argv[++i];   // FILE: "frame top bottom" per frame, FNV-1a 64 of each screen's 0xAARRGGBB (the video golden hashes)
@@ -466,7 +481,7 @@ int main(int argc, char** argv) {
   // A GPU frame dump is written from the polygon list, which a stream frame
   // (DS_GPU_GEOM=only, the default) does not have: the list path for this run, unless asked otherwise.
   if (gpu_dump_path && !std::getenv("DS_GPU_GEOM")) {
-    setenv("DS_GPU_GEOM", "off", 1);
+    ds::set_host_env("DS_GPU_GEOM", "off", 1);
     std::fprintf(stderr, "gpu dump: DS_GPU_GEOM=off for this run (the dump needs the polygon list)\n");
   }
   auto dump_frame = [&](int i) {   // the frames the dumps write: --dump-at's, else the --dump-from/--dump-count window

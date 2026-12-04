@@ -6,10 +6,15 @@
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
+#if defined(_WIN32)
+#include <filesystem>
+#include <windows.h>
+#else
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#endif
 #if defined(__linux__)
 #include <sys/vfs.h>
 #endif
@@ -19,7 +24,11 @@ namespace ds::cart {
 static constexpr u64 MAX_ROM = 512ull << 20;   // a DS card tops out at 512 MB
 
 RomSource::~RomSource() {
+#if defined(_WIN32)
+  if (map_) UnmapViewOfFile(map_);
+#else
   if (map_) munmap(map_, map_len_);
+#endif
 }
 
 const u8* RomSource::ff_page() {
@@ -50,6 +59,7 @@ std::unique_ptr<RomSource> RomSource::from_memory(std::vector<u8> bytes) {
 namespace {
 RomSource::Preload g_preload = RomSource::Preload::Auto;
 
+#if !defined(_WIN32)
 // The filesystem behind `fd` is a network one (NFS, SMB/CIFS, 9p, AFS, Coda,
 // or anything through FUSE, which is how sshfs and most share clients mount).
 bool on_network_fs(int fd) {
@@ -67,10 +77,15 @@ bool on_network_fs(int fd) {
 #endif
 }
 
+#endif
 } // namespace
 
 u64 RomSource::mem_available() {
-#if defined(__linux__)
+#if defined(_WIN32)
+  MEMORYSTATUSEX info{};
+  info.dwLength = sizeof(info);
+  return GlobalMemoryStatusEx(&info) ? info.ullAvailPhys : 0;
+#elif defined(__linux__)
   if (std::FILE* f = std::fopen("/proc/meminfo", "r")) {
     char line[128]; u64 kb = 0;
     while (std::fgets(line, sizeof line, f)) if (std::sscanf(line, "MemAvailable: %llu kB", reinterpret_cast<unsigned long long*>(&kb)) == 1) break;
@@ -87,6 +102,52 @@ RomSource::Preload RomSource::preload() { return g_preload; }
 std::unique_ptr<RomSource> RomSource::map_file(const std::string& path, u64 offset, u64 size,
                                                std::string& err) {
   err.clear();
+#if defined(_WIN32)
+  const auto fail = [&](const char* action) -> std::unique_ptr<RomSource> {
+    err = std::string(action) + ": " + std::system_category().message(GetLastError());
+    return nullptr;
+  };
+  std::unique_ptr<RomSource> s(new RomSource);
+  const auto native = std::filesystem::u8path(path);
+  const HANDLE fd = CreateFileW(native.c_str(), GENERIC_READ,
+                                FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                                FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (fd == INVALID_HANDLE_VALUE) return fail("CreateFileW");
+  LARGE_INTEGER file{};
+  if (!GetFileSizeEx(fd, &file)) {
+    const auto error = GetLastError();
+    CloseHandle(fd);
+    SetLastError(error);
+    return fail("GetFileSizeEx");
+  }
+  const u64 end = static_cast<u64>(file.QuadPart);
+  if (offset > end) err = "range starts past the end of the file";
+  else {
+    if (!size) size = end - offset;
+    if (size > end - offset) err = "range runs past the end of the file";
+    else if (size > MAX_ROM) err = "larger than any DS card";
+    else if (!size) err = "empty";
+  }
+  if (!err.empty()) { CloseHandle(fd); return nullptr; }
+
+  SYSTEM_INFO info{};
+  GetSystemInfo(&info);
+  const u64 base = offset - offset % info.dwAllocationGranularity;
+  const size_t len = static_cast<size_t>(offset - base + size);
+  HANDLE mapping = CreateFileMappingW(fd, nullptr, PAGE_READONLY, 0, 0, nullptr);
+  DWORD error = GetLastError();
+  CloseHandle(fd);
+  if (!mapping) { SetLastError(error); return fail("CreateFileMappingW"); }
+  void* m = MapViewOfFile(mapping, FILE_MAP_READ, static_cast<DWORD>(base >> 32),
+                          static_cast<DWORD>(base), len);
+  error = GetLastError();
+  CloseHandle(mapping);
+  if (!m) { SetLastError(error); return fail("MapViewOfFile"); }
+  if (g_preload == Preload::On) {
+    WIN32_MEMORY_RANGE_ENTRY range{m, len};
+    PrefetchVirtualMemory(GetCurrentProcess(), 1, &range, 0);
+  }
+#else
   const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
   if (fd < 0) { err = std::strerror(errno); return nullptr; }
   struct stat st{};
@@ -122,6 +183,7 @@ std::unique_ptr<RomSource> RomSource::map_file(const std::string& path, u64 offs
   if (m == MAP_FAILED) { err = std::string("mmap: ") + std::strerror(errno); return nullptr; }
 
   std::unique_ptr<RomSource> s(new RomSource);
+#endif
   s->map_ = m; s->map_len_ = len;
   s->data_ = static_cast<const u8*>(m) + (offset - base);
   s->size_ = static_cast<u32>(size);

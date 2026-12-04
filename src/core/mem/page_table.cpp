@@ -8,7 +8,11 @@
 #include <cassert>
 #include <cstring>
 #include <vector>
+#if defined(_WIN32)
+#include <windows.h>
+#else
 #include <sys/mman.h>
+#endif
 
 namespace ds::mem {
 
@@ -46,9 +50,14 @@ struct PageTable::HostIndex {
 };
 
 PageTable::PageTable() {
+#if defined(_WIN32)
+  void* p = VirtualAlloc(nullptr, TABLE_BYTES, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+  if (!p) throw std::bad_alloc();
+#else
   void* p = mmap(nullptr, TABLE_BYTES, PROT_READ | PROT_WRITE,
                  MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
   assert(p != MAP_FAILED);
+#endif
   table_ = static_cast<Entry*>(p);   // zero-filled: every page starts unmapped
   index_ = new HostIndex;
 }
@@ -141,7 +150,14 @@ void PageTable::flush_view() {
   if (view_ && view_->pending()) view_->flush();
 }
 
-PageTable::~PageTable() { munmap(table_, TABLE_BYTES); delete index_; }
+PageTable::~PageTable() {
+#if defined(_WIN32)
+  VirtualFree(table_, 0, MEM_RELEASE);
+#else
+  munmap(table_, TABLE_BYTES);
+#endif
+  delete index_;
+}
 
 static inline Entry host_page_of(Entry e, u32 p) { return ((e << 2) + (static_cast<Entry>(p) << PAGE_SHIFT)) >> PAGE_SHIFT; }
 
