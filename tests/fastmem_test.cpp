@@ -10,6 +10,7 @@
 
 #if defined(_WIN32)
 #include <windows.h>
+void fastmem_test_access(volatile ds::u8* address, bool store);
 #else
 #include <csetjmp>
 #include <csignal>
@@ -35,9 +36,7 @@ int filter(EXCEPTION_POINTERS* exception) {
 
 bool faults(u8* p, bool store) {
   __try {
-    volatile u8* address = p;
-    const u8 value = *address;
-    if (store) *address = value;
+    fastmem_test_access(p, store);
   } __except (filter(GetExceptionInformation())) {
     return true;
   }

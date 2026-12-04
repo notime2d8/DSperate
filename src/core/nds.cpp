@@ -11,6 +11,10 @@
 #include "core/cart/zip.h"
 #include "core/bios/freebios.h"
 #include "core/cart/zip_cache.h"
+#if defined(_WIN32)
+#include "core/safe_file.h"
+#include <sstream>
+#endif
 
 #include <cstdio>
 #include <cstdlib>
@@ -358,10 +362,14 @@ bool NDS::save_firmware_override(const std::string& path, std::string& err) {
     else recs.push_back({static_cast<u32>(firmware.size()), page, d});
   }
   for (const FwForeignPage& p : fw_foreign_pages) recs.push_back({p.image_size, p.page, p.data.data()});
+#if defined(_WIN32)
+  std::ostringstream f(std::ios::binary);
+#else
   const std::string tmp = path + ".tmp";
   {
     std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
     if (!f) { err = "cannot write"; return false; }
+#endif
     const u32 head[7] = {static_cast<u32>(firmware.size()), static_cast<u32>(firmware_id), FW_PAGE, static_cast<u32>(recs.size()),
                          fw_sync_stamp[0], fw_sync_stamp[1], 0};
     f.write(kFwOvrMagic2, 8);
@@ -372,9 +380,14 @@ bool NDS::save_firmware_override(const std::string& path, std::string& err) {
       f.write(reinterpret_cast<const char*>(r.data), FW_PAGE);
     }
     if (!f) { err = "write failed"; return false; }
+#if defined(_WIN32)
+  const auto data = f.str();
+  if (!write_file_atomic(path, data.data(), data.size(), err)) return false;
+#else
   }
   // Rename over the old one so an interrupted write can't leave a truncated override.
   if (std::rename(tmp.c_str(), path.c_str()) != 0) { err = "cannot replace"; std::remove(tmp.c_str()); return false; }
+#endif
   fw_sync_dirty = false;
   return true;
 }

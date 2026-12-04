@@ -64,6 +64,7 @@ void CpuContext::reset(Cpu w, NDS* n) {
   itcm_size = 0; dtcm_base = 0xFFFFFFFF; dtcm_mask = 0;
   code_cycles = data_cycles = 0; code_region = data_region = 0; branch_fetch = true;
   step_limit = steps = 0;
+  budget_at_halt = 0;
   boot_stall = 0; code_latch = 0; irq_offline = irq_skip_once = false; defer_cost = 0;
   hot.cpsr = static_cast<u32>(Mode::SVC) | 0xC0;       // IRQ+FIQ masked, ARM state
   hot.regs[15] = exception_base() + 8;                 // reset vector, pipeline-adjusted

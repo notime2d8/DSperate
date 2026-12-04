@@ -711,11 +711,7 @@ void Io::rtc_seed_time() {
 #if defined(_WIN32)
   localtime_s(&lt, &t);
 #else
-#if defined(_WIN32)
-  localtime_s(&lt, &t);
-#else
   localtime_r(&t, &lt);
-#endif
 #endif
   Rtc& r = rtc;
   r.datetime[0] = to_bcd(lt.tm_year % 100);     // two digits; 2000-2099
