@@ -23,11 +23,13 @@
 #include <type_traits>
 #include <string>
 #include <cstring>
-#include <unistd.h>
 #include <cstdlib>
+#if !defined(_WIN32)
+#include <unistd.h>
 #include <sys/mman.h>
 #include <csignal>
 #include <ucontext.h>
+#endif
 #include <iterator>
 #include <algorithm>
 #include <vector>
@@ -270,6 +272,9 @@ void lut_insert(JitCpu& jc, Block* b) {
 
 // DS_PERF_MAP=1: /tmp/perf-<pid>.map symbols jit9_<pc>/jit7_<pc>[t].
 static FILE* perf_map_file() {
+#if defined(_WIN32)
+  return nullptr;
+#else
   static FILE* map = [] () -> FILE* {
     if (!std::getenv("DS_PERF_MAP")) return nullptr;
     char path[64];
@@ -279,6 +284,7 @@ static FILE* perf_map_file() {
     return f;
   }();
   return map;
+#endif
 }
 
 static void perf_map_add(const Block* b, bool arm9) {
@@ -836,19 +842,9 @@ extern "C" void jit_h_st32(CpuContext* cpu, u32 addr, u32 v) {
 }
 
 // ---- fastmem faults ----
-// Fault at a registered site: patch it to its cold walk and resume there.
-// Anything else goes to the previous handler.
-static struct sigaction g_old_segv, g_old_bus;
-
-static void fm_fault(int sig, siginfo_t* si, void* uctx) {
+// Retry a newly mapped page at the original PC or resume at the cold path.
+static bool handle_fastmem_fault(uintptr_t addr, uintptr_t& pc) {
   Runtime& r = g_rt;
-  uintptr_t pc = 0;
-  ucontext_t* uc = static_cast<ucontext_t*>(uctx);
-#if defined(__aarch64__)
-  pc = static_cast<uintptr_t>(uc->uc_mcontext.pc);
-#elif defined(__arm__)
-  pc = static_cast<uintptr_t>(uc->uc_mcontext.arm_pc);
-#endif
   const Runtime::FmRel* site = nullptr;
   const u8* block = nullptr;
   const uintptr_t arena = reinterpret_cast<uintptr_t>(r.arena);
@@ -865,7 +861,6 @@ static void fm_fault(int sig, siginfo_t* si, void* uctx) {
     }
   }
   bool in_view = false;
-  const uintptr_t addr = reinterpret_cast<uintptr_t>(si->si_addr);
   for (int c = 0; c < 2; ++c) {
     const JitCpu& jc = r.cpus[c];
     if (!jc.fastmem) continue;
@@ -873,19 +868,13 @@ static void fm_fault(int sig, siginfo_t* si, void* uctx) {
     if (v && v->contains(addr)) in_view = true;
   }
   if (r.fm_guard && addr >= reinterpret_cast<uintptr_t>(r.fm_guard) && addr - reinterpret_cast<uintptr_t>(r.fm_guard) < mem::GuestView::RESERVE) in_view = true;
-  if (!site || !in_view) {
-    const struct sigaction& old = sig == SIGBUS ? g_old_bus : g_old_segv;
-    if (old.sa_flags & SA_SIGINFO) { if (old.sa_sigaction) { old.sa_sigaction(sig, si, uctx); return; } }
-    else if (old.sa_handler != SIG_DFL && old.sa_handler != SIG_IGN) { old.sa_handler(sig); return; }
-    signal(sig, SIG_DFL);   // re-executes and dies
-    return;
-  }
+  if (!site || !in_view) return false;
   // View pages are mapped on demand; if that was all, retry in place.
   for (int c = 0; c < 2; ++c) {
     const JitCpu& jc = r.cpus[c];
     if (!jc.fastmem) continue;
     mem::GuestView* v = jc.nds->bus.view(c == 0 ? Cpu::ARM9 : Cpu::ARM7);
-    if (v && v->contains(addr) && v->fault(addr)) return;
+    if (v && v->contains(addr) && v->fault(addr)) return true;
   }
   u8* const patch = const_cast<u8*>(block) + site->patch;
   const u8* const resume = block + site->resume;
@@ -893,11 +882,45 @@ static void fm_fault(int sig, siginfo_t* si, void* uctx) {
   sync_icache(patch, 4);
   if (r.fm_ring_n < std::size(r.fm_ring)) r.fm_ring[r.fm_ring_n++] = site->guest;
   ++r.fm_faults;
+  pc = reinterpret_cast<uintptr_t>(resume);
+  return true;
+}
+
+#if defined(_WIN32)
+static LONG CALLBACK fm_fault(EXCEPTION_POINTERS* exception) {
+  const auto& record = *exception->ExceptionRecord;
+  if (record.ExceptionCode != EXCEPTION_ACCESS_VIOLATION || record.NumberParameters < 2 ||
+      record.ExceptionInformation[0] > 1) return EXCEPTION_CONTINUE_SEARCH;
+  auto& context = *exception->ContextRecord;
+  uintptr_t pc = context.Pc;
+  if (!handle_fastmem_fault(record.ExceptionInformation[1], pc)) return EXCEPTION_CONTINUE_SEARCH;
+  context.Pc = pc;
+  return EXCEPTION_CONTINUE_EXECUTION;
+}
+
+static bool install_fault_handler() {
+  static const bool installed = AddVectoredExceptionHandler(1, fm_fault) != nullptr;
+  return installed;
+}
+#else
+static struct sigaction g_old_segv, g_old_bus;
+
+static void fm_fault(int sig, siginfo_t* si, void* uctx) {
+  auto* uc = static_cast<ucontext_t*>(uctx);
 #if defined(__aarch64__)
-  uc->uc_mcontext.pc = reinterpret_cast<u64>(resume);
+  auto& saved = uc->uc_mcontext.pc;
 #elif defined(__arm__)
-  uc->uc_mcontext.arm_pc = static_cast<unsigned long>(reinterpret_cast<uintptr_t>(resume));
+  auto& saved = uc->uc_mcontext.arm_pc;
 #endif
+  auto pc = static_cast<uintptr_t>(saved);
+  if (handle_fastmem_fault(reinterpret_cast<uintptr_t>(si->si_addr), pc)) {
+    saved = static_cast<std::remove_reference_t<decltype(saved)>>(pc);
+    return;
+  }
+  const struct sigaction& old = sig == SIGBUS ? g_old_bus : g_old_segv;
+  if (old.sa_flags & SA_SIGINFO) { if (old.sa_sigaction) { old.sa_sigaction(sig, si, uctx); return; } }
+  else if (old.sa_handler != SIG_DFL && old.sa_handler != SIG_IGN) { old.sa_handler(sig); return; }
+  signal(sig, SIG_DFL);   // re-executes and dies
 }
 
 static void install_fault_handler() {
@@ -911,6 +934,7 @@ static void install_fault_handler() {
   sigaction(SIGSEGV, &sa, &g_old_segv);
   sigaction(SIGBUS, &sa, &g_old_bus);
 }
+#endif
 
 bool attach(NDS& nds, bool arm9, bool arm7) {
   Runtime& r = g_rt;
@@ -923,6 +947,10 @@ bool attach(NDS& nds, bool arm9, bool arm7) {
     r.stubs_fast = g_fast_timing;
   }
   if (!r.arena) {
+#if defined(_WIN32)
+    void* p = VirtualAlloc(nullptr, ARENA_BYTES, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE);
+    if (!p) { std::fprintf(stderr, "jit: cannot allocate code arena (Win32 error %lu)\n", GetLastError()); return false; }
+#else
     // Hot code spans over a megabyte of the arena, far past the instruction
     // TLB's reach in 4 KB pages, so block entries stall on iTLB misses: the
     // arena is 2 MB aligned and asks for transparent huge pages (DS_JIT_HUGE=0: not).
@@ -941,6 +969,7 @@ bool attach(NDS& nds, bool arm9, bool arm7) {
       madvise(p, ARENA_BYTES, MADV_HUGEPAGE);
 #endif
     }
+#endif
     r.arena = static_cast<u8*>(p);
     r.cap = ARENA_BYTES;
     r.max_blocks = MAX_BLOCKS;
@@ -980,8 +1009,13 @@ bool attach(NDS& nds, bool arm9, bool arm7) {
     jc.fastmem = false;
     if (const mem::GuestView* v = nds.bus.view(c == 0 ? Cpu::ARM9 : Cpu::ARM7); v && backend::fastmem_capable()) {
 #if UINTPTR_MAX > 0xFFFFFFFFu
+#if defined(_WIN32)
+      jc.fastmem = install_fault_handler();
+      if (!jc.fastmem) std::fprintf(stderr, "jit: could not install fastmem exception handler\n");
+#else
       jc.fastmem = true;
-      jc.hot.pt = reinterpret_cast<mem::Entry*>(v->base());
+#endif
+      if (jc.fastmem) jc.hot.pt = reinterpret_cast<mem::Entry*>(v->base());
 #else
       if (!r.fm_guard) {
         void* g = mmap(nullptr, mem::GuestView::RESERVE, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -994,7 +1028,9 @@ bool attach(NDS& nds, bool arm9, bool arm7) {
         jc.hot.pt = reinterpret_cast<mem::Entry*>(jc.fm_region);
       }
 #endif
+#if !defined(_WIN32)
       if (jc.fastmem) install_fault_handler();
+#endif
     }
     jc.hot.timing = c == 0 ? reinterpret_cast<const u8*>(ctx.timing9) : reinterpret_cast<const u8*>(ctx.timing7);
     jc.hot.arena = r.arena;

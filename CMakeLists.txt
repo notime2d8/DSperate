@@ -18,7 +18,7 @@ option(DSPERATE_HEADLESS "Build the headless frontend"                          
 option(DSPERATE_SDL      "Build the SDL2 frontend (off when SDL2 is not found)"   ON)
 if(WIN32)
   set(_linux_default OFF)
-  add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)
+  add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00 NTDDI_VERSION=0x0A000005)
 else()
   set(_linux_default ON)
 endif()

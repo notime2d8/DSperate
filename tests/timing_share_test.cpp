@@ -39,6 +39,10 @@ void clock(u32 shift) { a.clock9_shift = b.clock9_shift = shift; update(0, 0xFFF
 int main() {
   b.unshare9();
   CHECK(!b.shared9());
+#if defined(_WIN32)
+  const char* setting = std::getenv("DS_TIMING_SHARE");
+  CHECK(a.shared9() == (!setting || setting[0] != '0'));
+#endif
   const bool sharing = a.shared9();   // false where the platform has no shared mapping: the test then compares like with like
   compare();
   update(0, 0xFFFFFFFF);

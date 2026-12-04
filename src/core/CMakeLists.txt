@@ -104,6 +104,9 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_L
   target_link_libraries(dsperate_core PUBLIC stdc++fs)
 endif()
 target_include_directories(dsperate_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
+if(WIN32)
+  target_link_libraries(dsperate_core PUBLIC onecore)
+endif()
 
 # The .symver in pow_compat.c only reaches the binary if this TU is kept out
 # of LTO; see the file's comment.

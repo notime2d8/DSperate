@@ -30,13 +30,19 @@ namespace ds::jit {
 //                     arguments (instruction, key, ...) through it
 //
 // Guest NZCV live in the host NZCV; the rest of CPSR lives in memory.
-constexpr u32 R_BUDGET = 8, R_PT = 14, R_TIM = 15, R_ARENA = 18, R_CTX = 29, R_LR = 30;
+constexpr u32 R_BUDGET = 8, R_PT = 14, R_TIM = 15, R_LR = 30;
+#if defined(_WIN32)
+// x18 remains the TEB. Keep x29 as the Windows frame pointer. Guest LR
+// moves from x28 into volatile x16, which the C-call stubs spill.
+constexpr u32 R_CTX = 28, R_GUEST_LR = 16, R_FN = 6;
+#else
+constexpr u32 R_ARENA = 18, R_CTX = 29, R_GUEST_LR = 28, R_FN = 16;
+#endif
 constexpr u32 SCRATCH0 = 0, SCRATCH1 = 1, SCRATCH2 = 2, SCRATCH3 = 3, SCRATCH4 = 4, SCRATCH5 = 5, SCRATCH6 = 6, SCRATCH7 = 7;
-constexpr u32 R_FN = 16;        // function address for the call stubs
 
 inline constexpr u32 host_reg(u32 guest) {
-  return guest < 8 ? 19 + guest : guest < 13 ? 9 + (guest - 8) : guest == 13 ? 27 : 28;
+  return guest < 8 ? 19 + guest : guest < 13 ? 9 + (guest - 8) : guest == 13 ? 27 : R_GUEST_LR;
 }
-inline constexpr bool host_reg_callee_saved(u32 guest) { return guest < 8 || guest >= 13; }
+inline constexpr bool host_reg_callee_saved(u32 guest) { return guest < 8 || (guest >= 13 && host_reg(guest) >= 19); }
 
 } // namespace ds::jit

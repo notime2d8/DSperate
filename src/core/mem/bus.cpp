@@ -45,7 +45,11 @@ Bus::Bus(NDS& nds)
       oam(take_buf(OAM_SIZE)), bios9(take_buf(BIOS9_SIZE)), bios7(take_buf(BIOS7_SIZE)),
       nwram{take_buf(NWRAM_BANK_SIZE), take_buf(NWRAM_BANK_SIZE), take_buf(NWRAM_BANK_SIZE)},
       bios9i(take_buf(BIOS9I_SIZE)), bios7i(take_buf(BIOS7I_SIZE)), nds_(nds) {
+#if defined(_WIN32)
+  if (fastmem_requested() && !arena_) std::fprintf(stderr, "fastmem: no pagefile-backed section; off\n");
+#else
   if (fastmem_requested() && !arena_) std::fprintf(stderr, "fastmem: no shared-memory backing (memfd or tmpfs); off\n");
+#endif
   PageTable::code_bits_range(vram.get(), VRAM_TOTAL);
   std::memset(bios9.get(), 0, BIOS9_SIZE);
   std::memset(bios7.get(), 0, BIOS7_SIZE);
@@ -79,7 +83,7 @@ void Bus::fastmem_report() const {
   for (int c = 0; c < 2; ++c) {
     if (!views_[c]) continue;
     const GuestView::Stats& s = views_[c]->stats();
-    std::fprintf(stderr, "fastmem: arm%d view at %p (%s): %llu flushes, %llu mmap calls, %llu pages laid, %llu grants, %llu volatile refusals, %.1f ms flushing\n", c ? 7 : 9,
+    std::fprintf(stderr, "fastmem: arm%d view at %p (%s): %llu flushes, %llu mapping calls, %llu pages laid, %llu grants, %llu volatile refusals, %.1f ms flushing\n", c ? 7 : 9,
                  static_cast<void*>(views_[c]->base()), arena_->kind(), static_cast<unsigned long long>(s.flushes),
                  static_cast<unsigned long long>(s.map_calls), static_cast<unsigned long long>(s.pages_laid), static_cast<unsigned long long>(s.grants),
                  static_cast<unsigned long long>(s.volatile_refusals), s.flush_ns / 1e6);

@@ -62,10 +62,12 @@ add_executable(test_gpu3d gpu3d_test.cpp)
 target_link_libraries(test_gpu3d PRIVATE dsperate_core)
 add_test(NAME gpu3d COMMAND test_gpu3d)
 
-if(NOT WIN32)
-  add_executable(test_fastmem fastmem_test.cpp)
-  target_link_libraries(test_fastmem PRIVATE dsperate_core)
-  add_test(NAME fastmem COMMAND test_fastmem)
+add_executable(test_fastmem fastmem_test.cpp)
+target_link_libraries(test_fastmem PRIVATE dsperate_core)
+add_test(NAME fastmem COMMAND test_fastmem)
+if(WIN32)
+  target_compile_options(test_fastmem PRIVATE -fms-extensions)
+else()
   set_tests_properties(fastmem PROPERTIES SKIP_RETURN_CODE 77)   # no shared memory on the host: reported as skipped
 endif()
 

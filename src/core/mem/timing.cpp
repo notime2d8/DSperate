@@ -9,7 +9,9 @@
 #include <cstdlib>
 #include <cstring>
 
-#if defined(__linux__)
+#if defined(_WIN32)
+#include "core/mem/windows_placeholder.h"
+#elif defined(__linux__)
 #include <sys/mman.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -103,7 +105,16 @@ void Timing::put_refill9(u32 page, u32 entry) {
 }
 
 Timing::~Timing() {
-#if defined(__linux__)
+#if defined(_WIN32)
+  if (mapped_) {
+    constexpr size_t total = CPU9_BYTES + REFILL9_BYTES;
+    for (size_t offset = 0; offset < total; offset += host_page_)
+      if (!win::unmap(cpu9_ + offset)) win::mapping_failed("unmap ARM9 timing view");
+    win::release(cpu9_, total);
+    CloseHandle(timing_section_);
+    return;
+  }
+#elif defined(__linux__)
   if (mapped_) { munmap(cpu9_, CPU9_BYTES + REFILL9_BYTES); return; }
 #endif
   delete[] cpu9_;
@@ -111,7 +122,41 @@ Timing::~Timing() {
 
 void Timing::share9() {
   shared_ = mapped_ = false;
-#if defined(__linux__) && defined(SYS_memfd_create)
+#if defined(_WIN32)
+  static const bool want = [] { const char* e = std::getenv("DS_TIMING_SHARE"); return !e || e[0] != '0'; }();
+  SYSTEM_INFO system{};
+  GetSystemInfo(&system);
+  constexpr size_t granularity = 64 * 1024;
+  constexpr size_t total = CPU9_BYTES + REFILL9_BYTES;
+  constexpr size_t slots_lo = size_t{SHARED_LO} * 8, slots_hi = size_t{SHARED_HI} * 8;
+  constexpr size_t refill_lo = CPU9_BYTES + size_t{SHARED_LO} * 4, refill_hi = CPU9_BYTES + size_t{SHARED_HI} * 4;
+  static_assert((slots_lo | slots_hi | refill_lo | refill_hi | total) % granularity == 0);
+  if (want && system.dwAllocationGranularity == granularity) {
+    host_page_ = granularity;
+    timing_section_ = win::section(total);
+    if (timing_section_) {
+      if (auto* base = win::reserve(total)) {
+        size_t offset = 0;
+        for (; offset < total; offset += host_page_) {
+          const size_t source = offset >= slots_lo && offset < slots_hi ? slots_lo
+                              : offset >= refill_lo && offset < refill_hi ? refill_lo : offset;
+          if (!win::isolate(base + offset, host_page_) ||
+              !win::map(timing_section_, base + offset, host_page_, source, PAGE_READWRITE)) break;
+        }
+        if (offset == total) {
+          cpu9_ = base;
+          shared_ = mapped_ = true;
+          return;
+        }
+        for (size_t i = 0; i < offset; i += host_page_)
+          if (!win::unmap(base + i)) win::mapping_failed("unmap incomplete ARM9 timing view");
+        win::release(base, total);
+      }
+      CloseHandle(timing_section_);
+      timing_section_ = nullptr;
+    }
+  }
+#elif defined(__linux__) && defined(SYS_memfd_create)
   static const bool want = [] { const char* e = std::getenv("DS_TIMING_SHARE"); return !e || e[0] != '0'; }();
   host_page_ = static_cast<size_t>(sysconf(_SC_PAGESIZE));
   const size_t total = CPU9_BYTES + REFILL9_BYTES;
@@ -144,7 +189,19 @@ void Timing::unshare9() {
   if (!shared_) return;
   shared_ = false;
   if (std::getenv("DS_DEBUG_TIMING")) std::fprintf(stderr, "[timing] the open range gets its own memory\n");
-#if defined(__linux__)
+#if defined(_WIN32)
+  for (const size_t unit : {8u, 4u}) {
+    const size_t table = unit == 8 ? 0 : CPU9_BYTES;
+    const size_t first = table + size_t{SHARED_LO} * unit;
+    const size_t end = table + size_t{SHARED_HI} * unit;
+    for (size_t offset = first + host_page_; offset < end; offset += host_page_) {
+      if (!win::unmap(cpu9_ + offset) ||
+          !win::map(timing_section_, cpu9_ + offset, host_page_, offset, PAGE_READWRITE))
+        win::mapping_failed("unshare ARM9 timing view");
+      std::memcpy(cpu9_ + offset, cpu9_ + first, host_page_);
+    }
+  }
+#elif defined(__linux__)
   for (int t = 0; t < 2; ++t) {
     const size_t unit = t == 0 ? 8 : 4;
     u8* lo = (t == 0 ? cpu9_ : refill9_rw()) + size_t{SHARED_LO} * unit;

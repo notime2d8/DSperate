@@ -7,6 +7,9 @@
 #include "core/cpu/cpu.h"
 
 #include <cstddef>
+#if defined(_WIN32)
+#include <windows.h>
+#endif
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -331,6 +334,12 @@ void        jit_h_st16(CpuContext* cpu, u32 addr, u32 v);
 void        jit_h_st32(CpuContext* cpu, u32 addr, u32 v);
 }
 
-inline void sync_icache(u8* start, size_t len) { __builtin___clear_cache(reinterpret_cast<char*>(start), reinterpret_cast<char*>(start + len)); }
+inline void sync_icache(u8* start, size_t len) {
+#if defined(_WIN32)
+  FlushInstructionCache(GetCurrentProcess(), start, len);
+#else
+  __builtin___clear_cache(reinterpret_cast<char*>(start), reinterpret_cast<char*>(start + len));
+#endif
+}
 
 } // namespace ds::jit

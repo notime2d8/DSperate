@@ -46,7 +46,11 @@ public:
   // A zeroed slice, 4 KB-aligned in the object (and so PAGE_SIZE-aligned in
   // memory, which the JIT's code tracking needs). nullptr when full.
   u8* take(size_t bytes);
+#if defined(_WIN32)
+  void* section() const { return section_; }
+#else
   int fd() const { return fd_; }
+#endif
   u8* base() const { return base_; }
   size_t size() const { return size_; }
   const char* kind() const { return kind_; }
@@ -54,7 +58,11 @@ public:
 
 private:
   HostArena() = default;
+#if defined(_WIN32)
+  void* section_ = nullptr;
+#else
   int fd_ = -1;
+#endif
   u8* base_ = nullptr;
   size_t size_ = 0, used_ = 0;
   const char* kind_ = "";
@@ -104,8 +112,12 @@ private:
   GuestView(const HostArena& a, const PageTable& t) : arena_(a), table_(t) {}
   struct Laid { u32 off_plus1 = 0; u8 writable = 0; bool operator==(const Laid& o) const { return off_plus1 == o.off_plus1 && writable == o.writable; } };
   Laid desired(u32 v) const;
+#if defined(_WIN32)
+  bool lay_page(u32 page, const Laid& want);
+#else
   bool lay_run(u32 v0, u32 n, const Laid& first);
   bool protect_run(u32 v0, u32 n, bool writable);
+#endif
 
   const HostArena& arena_;
   const PageTable& table_;

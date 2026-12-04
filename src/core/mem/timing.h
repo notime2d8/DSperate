@@ -150,6 +150,9 @@ private:
   bool   shared_ = false;
   bool   mapped_ = false;          // cpu9_ is an mmap, not a new[]
   size_t host_page_ = 4096;
+#if defined(_WIN32)
+  void* timing_section_ = nullptr;
+#endif
   void share9();
   bool shared_range9(const CpuContext& cpu, u32 first, u32 last);   // true: [first, last) of the shared range is done
   void rebuild_cpu9(const CpuContext& cpu, u32 first, u32 last);

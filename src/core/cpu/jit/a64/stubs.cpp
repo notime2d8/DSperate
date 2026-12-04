@@ -22,17 +22,28 @@ extern "C" ds::SliceNext ds_slice_next(void* scheduler);
 namespace {
 void emit_store_callee_saved_guest(Emitter& e) {
   for (u32 r = 0; r < 8; r += 2) e.stp_w(host_reg(r), host_reg(r + 1), R_CTX, off_reg(r));
+#if defined(_WIN32)
+  e.str_w(host_reg(13), R_CTX, off_reg(13));
+#else
   e.stp_w(host_reg(13), host_reg(14), R_CTX, off_reg(13));
+#endif
 }
 void emit_load_callee_saved_guest(Emitter& e) {
   for (u32 r = 0; r < 8; r += 2) e.ldp_w(host_reg(r), host_reg(r + 1), R_CTX, off_reg(r));
+#if defined(_WIN32)
+  e.ldr_w(host_reg(13), R_CTX, off_reg(13));
+#else
   e.ldp_w(host_reg(13), host_reg(14), R_CTX, off_reg(13));
+#endif
 }
 // R_BUDGET holds budget - 1.
 void emit_store_caller_saved_guest(Emitter& e) {
   e.stp_w(host_reg(8), host_reg(9), R_CTX, off_reg(8));
   e.stp_w(host_reg(10), host_reg(11), R_CTX, off_reg(10));
   e.str_w(host_reg(12), R_CTX, off_reg(12));
+#if defined(_WIN32)
+  e.str_w(host_reg(14), R_CTX, off_reg(14));
+#endif
   e.add_imm(17, R_BUDGET, 1);
   e.str_w(17, R_CTX, OFF_BUDGET);
 }
@@ -40,12 +51,17 @@ void emit_load_caller_saved_guest(Emitter& e) {
   e.ldp_w(host_reg(8), host_reg(9), R_CTX, off_reg(8));
   e.ldp_w(host_reg(10), host_reg(11), R_CTX, off_reg(10));
   e.ldr_w(host_reg(12), R_CTX, off_reg(12));
+#if defined(_WIN32)
+  e.ldr_w(host_reg(14), R_CTX, off_reg(14));
+#endif
   e.ldr_w(R_BUDGET, R_CTX, OFF_BUDGET);
   e.sub_imm(R_BUDGET, R_BUDGET, 1);
   e.ldr_x(17, R_CTX, OFF_JIT);
   e.ldr_x(R_PT, 17, OFF_JC_PT);
   e.ldr_x(R_TIM, 17, OFF_JC_TIM);
+#if !defined(_WIN32)
   e.ldr_x(R_ARENA, 17, OFF_JC_ARENA);
+#endif
 }
 void emit_save_flags(Emitter& e, u32 t0, u32 t1) {
   e.mrs_nzcv(t0);
@@ -103,6 +119,9 @@ void emit_stubs(Runtime& rt) {
   // ---- enter(ctx, native): C-callable ----
   rt.enter = reinterpret_cast<void (*)(CpuContext*, const void*)>(e.cur());
   e.stp_x_pre(29, 30, SP, -96);
+#if defined(_WIN32)
+  e.add_imm(29, SP, 0, true);
+#endif
   e.stp_x(19, 20, SP, 16);
   e.stp_x(21, 22, SP, 32);
   e.stp_x(23, 24, SP, 48);
@@ -120,6 +139,9 @@ void emit_stubs(Runtime& rt) {
   e.bind(to_light);
   rt.enter_light = e.cur();
   e.stp_x_pre(29, 30, SP, -16);
+#if defined(_WIN32)
+  e.add_imm(29, SP, 0, true);
+#endif
   e.mov(R_CTX, 0, true);
   emit_load_callee_saved_guest(e);
   emit_load_caller_saved_guest(e);
@@ -147,6 +169,9 @@ void emit_stubs(Runtime& rt) {
   // ---- run_loop(scheduler): the native slice loop ----
   rt.run_loop = reinterpret_cast<void (*)(void*)>(e.cur());
   e.stp_x_pre(29, 30, SP, -112);
+#if defined(_WIN32)
+  e.add_imm(29, SP, 0, true);
+#endif
   e.stp_x(19, 20, SP, 16);
   e.stp_x(21, 22, SP, 32);
   e.stp_x(23, 24, SP, 48);
@@ -271,11 +296,20 @@ void emit_stubs(Runtime& rt) {
       const bool ok = e.orr_imm(2, 2, static_cast<u32>(LUT_STRIDE / 8));
       assert(ok && "LUT_STRIDE/8 must be a logical immediate"); (void)ok;
     }
-    e.ldr_x_reg(3, R_ARENA, 2, true, true);
+#if defined(_WIN32)
+    // Windows reserves x18 for the thread environment block. Load the arena
+    // into a dispatch-local scratch register instead of pinning it.
+    constexpr u32 arena = 17;
+    e.ldr_x(arena, R_CTX, OFF_JIT);
+    e.ldr_x(arena, arena, OFF_JC_ARENA);
+#else
+    constexpr u32 arena = R_ARENA;
+#endif
+    e.ldr_x_reg(3, arena, 2, true, true);
     e.eor_reg(4, 3, 0);
     size_t miss = e.cbnz_fwd(4);
     e.lsr_imm(3, 3, 32, true);
-    e.add_reg(3, R_ARENA, 3, LSL, 0, true);
+    e.add_reg(3, arena, 3, LSL, 0, true);
     e.add_imm(3, 3, ENTRY_SKIP, true);    // past the block's refill charge: whoever comes here has paid it
     e.br(3);
     e.bind(miss);
@@ -466,12 +500,18 @@ void emit_stubs(Runtime& rt) {
     if (refill_in_stub) { e.mrs_nzcv(17); refill_body(); e.b(jc.dispatch); }
     e.ubfx(2, 0, 1, LUT_BITS);
     if (c != 0) e.orr_imm(2, 2, static_cast<u32>(LUT_STRIDE / 8));
-    e.ldr_x_reg(3, R_ARENA, 2, true, true);
+#if defined(_WIN32)
+    // As in the dispatcher: x18 is the TEB, so the arena comes from the context into x17
+    // (free here: the guest flags are parked in it only after the probe).
+    e.ldr_x(arena, R_CTX, OFF_JIT);
+    e.ldr_x(arena, arena, OFF_JC_ARENA);
+#endif
+    e.ldr_x_reg(3, arena, 2, true, true);
     e.eor_reg(4, 3, 0);
     {
       size_t miss = e.cbnz_fwd(4);
       e.lsr_imm(3, 3, 32, true);
-      e.add_reg(3, R_ARENA, 3, LSL, 0, true);
+      e.add_reg(3, arena, 3, LSL, 0, true);
       e.br(3);
       e.bind(miss);
     }

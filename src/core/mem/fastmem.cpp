@@ -8,7 +8,9 @@
 #include <cstdlib>
 #include <cstring>
 
-#if defined(__linux__)
+#if defined(_WIN32)
+#include "core/mem/windows_placeholder.h"
+#elif defined(__linux__)
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
@@ -89,6 +91,29 @@ HostArena::~HostArena() {
   if (fd_ >= 0) close(fd_);
 }
 
+#elif defined(_WIN32)
+
+std::unique_ptr<HostArena> HostArena::create(size_t bytes) {
+  const size_t size = (bytes + GuestView::HOST_PAGE - 1) & ~size_t{GuestView::HOST_PAGE - 1};
+  std::unique_ptr<HostArena> arena(new HostArena);
+  arena->section_ = win::section(size);
+  if (!arena->section_) return nullptr;
+  arena->base_ = static_cast<u8*>(MapViewOfFile(arena->section_, FILE_MAP_WRITE, 0, 0, size));
+  if (!arena->base_) return nullptr;
+  arena->size_ = size;
+  arena->kind_ = "Win32 section";
+  return arena;
+}
+
+HostArena::~HostArena() {
+  if (base_) UnmapViewOfFile(base_);
+  if (section_) CloseHandle(section_);
+}
+
+#endif
+
+#if defined(__linux__) || defined(_WIN32)
+
 u8* HostArena::take(size_t bytes) {
   const size_t n = (bytes + GuestView::HOST_PAGE - 1) & ~size_t{GuestView::HOST_PAGE - 1};
   if (used_ + n > size_) return nullptr;
@@ -99,9 +124,17 @@ u8* HostArena::take(size_t bytes) {
 
 std::unique_ptr<GuestView> GuestView::create(const HostArena& arena, const PageTable& table) {
   std::unique_ptr<GuestView> v(new GuestView(arena, table));
+#if defined(_WIN32)
+  SYSTEM_INFO system{};
+  GetSystemInfo(&system);
+  if (system.dwPageSize != HOST_PAGE) return nullptr;
+  v->base_ = win::reserve(RESERVE);
+  if (!v->base_) return nullptr;
+#else
   void* p = mmap(nullptr, static_cast<size_t>(RESERVE), PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
   if (p == MAP_FAILED) return nullptr;
   v->base_ = static_cast<u8*>(p);
+#endif
   const u32 pages = SPAN / HOST_PAGE;
   v->dirty_.assign(pages, 0);
   v->laid_.assign(pages, Laid{});
@@ -111,7 +144,15 @@ std::unique_ptr<GuestView> GuestView::create(const HostArena& arena, const PageT
 }
 
 GuestView::~GuestView() {
+#if defined(_WIN32)
+  if (!base_) return;
+  for (size_t page = 0; page < laid_.size(); ++page)
+    if (laid_[page].off_plus1 && !win::unmap(base_ + page * HOST_PAGE))
+      win::mapping_failed("unmap fastmem page");
+  win::release(base_, RESERVE);
+#else
   if (base_) munmap(base_, static_cast<size_t>(RESERVE));
+#endif
 }
 
 // What view page `v` should be: both 2 KB halves backed by the arena at
@@ -134,6 +175,62 @@ GuestView::Laid GuestView::desired(u32 v) const {
   if ((off[0] & (HOST_PAGE - 1)) != 0 || off[1] != off[0] + PAGE_SIZE) return {};
   return {off[0] + 1, static_cast<u8>(writable)};
 }
+
+static inline bool same_backing(u32 a_plus1, u32 b_plus1) { return a_plus1 && a_plus1 == b_plus1; }
+
+#if defined(_WIN32)
+
+bool GuestView::lay_page(u32 page, const Laid& want) {
+  auto* address = base_ + size_t{page} * HOST_PAGE;
+  auto& current = laid_[page];
+  if (current.off_plus1) {
+    if (!win::unmap(address)) win::mapping_failed("unmap fastmem page");
+    current = {};
+  }
+  if (want.off_plus1) {
+    // MEM_REPLACE_PLACEHOLDER allows system-page alignment for both address
+    // and offset. This includes 4 KB windows inside sub-64 KB guest mirrors.
+    if (!win::isolate(address, HOST_PAGE) ||
+        !win::map(arena_.section(), address, HOST_PAGE, want.off_plus1 - 1, want.writable ? PAGE_READWRITE : PAGE_READONLY))
+      return false;
+    current = want;
+  }
+  ++stats_.map_calls;
+  ++stats_.pages_laid;
+  return true;
+}
+
+bool GuestView::flush() {
+  if (pending_.empty()) return true;
+  ++stats_.flushes;
+  const auto start = std::chrono::steady_clock::now();
+  for (const u32 page : pending_) {
+    dirty_[page] = 0;
+    const Laid current = laid_[page], want = desired(page);
+    if (same_backing(current.off_plus1, want.off_plus1)) {
+      if (current.writable && !want.writable) {
+        DWORD old;
+        if (VirtualProtect(base_ + size_t{page} * HOST_PAGE, HOST_PAGE, PAGE_READONLY, &old)) {
+          laid_[page].writable = 0;
+          ++stats_.map_calls;
+          ++stats_.pages_laid;
+        } else {
+          // The stale writable mapping must never survive a restriction.
+          lay_page(page, {});
+        }
+      }
+    } else {
+      lay_page(page, {});
+      if (moved_[page] < 255) ++moved_[page];
+    }
+  }
+  pending_.clear();
+  stats_.flush_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(
+      std::chrono::steady_clock::now() - start).count();
+  return true;
+}
+
+#else
 
 bool GuestView::lay_run(u32 v0, u32 n, const Laid& first) {
   void* const addr = base_ + size_t{v0} * HOST_PAGE;
@@ -162,8 +259,6 @@ bool GuestView::protect_run(u32 v0, u32 n, bool writable) {
   }
   return true;
 }
-
-static inline bool same_backing(u32 a_plus1, u32 b_plus1) { return a_plus1 && a_plus1 == b_plus1; }
 
 bool GuestView::flush() {
   if (pending_.empty()) return true;
@@ -204,6 +299,8 @@ bool GuestView::flush() {
   return ok;
 }
 
+#endif
+
 bool GuestView::fault(uintptr_t addr) {
   if (!contains(addr)) return false;
   const uintptr_t a = addr - reinterpret_cast<uintptr_t>(base_);
@@ -220,8 +317,14 @@ bool GuestView::fault(uintptr_t addr) {
     if (d.writable != d0.writable || d.off_plus1 != d0.off_plus1 + n * HOST_PAGE || l == d || moved_[v0 + n] >= kVolatile) break;
     ++n;
   }
+#if defined(_WIN32)
+  if (!lay_page(v0, d0)) return false;
+  for (u32 k = 1; k < n; ++k)
+    if (!lay_page(v0 + k, {d0.off_plus1 + k * HOST_PAGE, d0.writable})) break;
+#else
   if (!lay_run(v0, n, d0)) return false;
   for (u32 k = 0; k < n; ++k) laid_[v0 + k] = Laid{d0.off_plus1 + k * HOST_PAGE, d0.writable};
+#endif
   ++stats_.grants;
   return true;
 }
@@ -259,7 +362,7 @@ bool GuestView::verify(std::string* why) {
   return true;
 }
 
-#else   // not Linux: no arena, no views
+#else   // no arena or views on this platform
 
 std::unique_ptr<HostArena> HostArena::create(size_t) { return nullptr; }
 HostArena::~HostArena() = default;
