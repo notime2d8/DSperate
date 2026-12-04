@@ -6357,6 +6357,12 @@ sdl_ready:
     ds::handoff::report(stderr);
   }
   log.close();
+#if defined(_WIN32) && DSPERATE_JIT
+  if (jit && verbose()) {
+    ds::jit::report(stderr);
+    nds.bus.fastmem_report();
+  }
+#endif
   ds::prof::report();
   lid.close();
   host_backlight.close();

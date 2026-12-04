@@ -1,0 +1,45 @@
+name: Windows ARM64
+
+on:
+  push:
+    branches: [windows-arm64]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Cross-build and package
+        run: tools/windows/build-arm64.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dsperate-windows-arm64
+          path: build/windows-arm64-deps/dsperate-windows-arm64.zip
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-arm64-tests
+          path: build/windows-arm64-deps/windows-arm64-tests.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  test:
+    needs: build
+    runs-on: windows-11-arm
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-arm64-tests
+      - name: Run ARM64 tests and smoke checks
+        shell: pwsh
+        run: |
+          Expand-Archive windows-arm64-tests.zip -DestinationPath windows-arm64-tests
+          ./tools/windows/test-arm64.ps1 -Directory windows-arm64-tests
