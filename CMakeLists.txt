@@ -39,6 +39,14 @@ else()
   option(DSPERATE_DSI_FONTS "Link in DSperate's own DSi system fonts (the menus' non-ASCII glyphs, the font of a synthesised NAND)" ON)
 endif()
 
+if(WIN32)
+  foreach(feature DSPERATE_WAYLAND DSPERATE_NET DSPERATE_CHEEVOS)
+    if(${feature})
+      message(FATAL_ERROR "${feature} is unavailable on Windows. Configure with -D${feature}=OFF.")
+    endif()
+  endforeach()
+endif()
+
 # JIT and NEON kernels are gated separately: an ARMv7 host gets NEON kernels
 # with its own JIT backend, a non-ARM host gets neither.
 string(TOLOWER "${CMAKE_SYSTEM_PROCESSOR}" _ds_processor)
