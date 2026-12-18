@@ -41,7 +41,7 @@ public:
 
   // `in`: n interleaved stereo frames. Appends n mono samples to `out`.
   void fold(const s16* in, size_t n, std::vector<s16>& out) {
-    const double dc_k = 1.0 - std::exp(-2.0 * M_PI * DC_HZ / rate_);
+    const double dc_k = 1.0 - std::exp(-2.0 * 3.14159265358979323846 * DC_HZ / rate_);
     const double lv_k = 1.0 / (LEVEL_S * rate_);
     const double step = 1.0 / FADE;
     const size_t decide = static_cast<size_t>(DECIDE_S * rate_);

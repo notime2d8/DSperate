@@ -107,6 +107,10 @@ add_test(NAME texcache COMMAND test_texcache)
 # display to do anything).
 add_executable(test_menu menu_test.cpp ../src/frontend/sdl/menu.cpp ../src/frontend/sdl/ui_font.cpp ../src/frontend/sdl/settings.cpp)
 target_link_libraries(test_menu PRIVATE dsperate_core dsperate_i18n)
+if(WIN32)
+  target_include_directories(test_menu PRIVATE ${SDL2_INCLUDE_DIRS})
+  target_compile_definitions(test_menu PRIVATE SDL_MAIN_HANDLED)
+endif()
 add_test(NAME menu COMMAND test_menu)
 
 # The settings file, likewise frontend code: the menu and the layout hotkeys

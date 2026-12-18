@@ -57,8 +57,10 @@
 #include "headphone_jack.h"
 #include "power_key.h"
 #include <fcntl.h>
+#if !defined(_WIN32)
 #include <poll.h>
 #include <sys/socket.h>
+#endif
 #include "motion.h"
 #include "frontend/camera_image.h"
 #include "loader_cart.h"
@@ -1555,9 +1557,13 @@ void release_video(bool keep) {
 // Start-up timeline, in seconds since the kernel started (CLOCK_BOOTTIME, so it lines up with a boot
 // log): logged once, at the first frame shown. 0 = not reached.
 double boot_seconds() {
+#if defined(_WIN32)
+  return static_cast<double>(GetTickCount64()) * 1e-3;   // since Windows started
+#else
   timespec t{};
   clock_gettime(CLOCK_BOOTTIME, &t);
   return static_cast<double>(t.tv_sec) + static_cast<double>(t.tv_nsec) * 1e-9;
+#endif
 }
 struct StartupMarks { double start = 0, gate = 0, sdl = 0, displays = 0; bool logged = false; };
 StartupMarks g_startup;
@@ -1596,6 +1602,9 @@ void wait_display_gate() {
 enum class Suspend { Woke, BatteryLow, Failed };
 std::mutex g_control_mu;   // one request and its reply at a time: the Wi-Fi page asks from a worker thread
 Suspend request_suspend() {
+#if defined(_WIN32)
+  return Suspend::Failed;   // no OSperate supervisor on Windows
+#else
   std::lock_guard<std::mutex> lock(g_control_mu);
   if (g_control < 0 || send(g_control, "suspend", 7, MSG_NOSIGNAL) != 7) return Suspend::Failed;
   pollfd p{g_control, POLLIN, 0};
@@ -1605,10 +1614,14 @@ Suspend request_suspend() {
   if (n == 7 && std::memcmp(reply, "resumed", 7) == 0) return Suspend::Woke;
   if (n == 11 && std::memcmp(reply, "battery-low", 11) == 0) return Suspend::BatteryLow;
   return Suspend::Failed;
+#endif
 }
 
 // Any other request (contract: control socket); empty when the supervisor did not answer in time.
 std::string control_request(const std::string& req, int timeout_ms) {
+#if defined(_WIN32)
+  return std::string();   // no OSperate supervisor on Windows
+#else
   std::lock_guard<std::mutex> lock(g_control_mu);
   if (g_control < 0 || send(g_control, req.data(), req.size(), MSG_NOSIGNAL) != static_cast<ssize_t>(req.size())) return std::string();
   pollfd p{g_control, POLLIN, 0};
@@ -1617,6 +1630,7 @@ std::string control_request(const std::string& req, int timeout_ms) {
   const ssize_t n = recv(g_control, reply.data(), reply.size(), 0);
   reply.resize(n > 0 ? static_cast<size_t>(n) : 0);
   return reply;
+#endif
 }
 
 // The Wi-Fi page's host under OSperate: the supervisor's wifi-scan, wifi-join and wifi-status requests,
@@ -1755,7 +1769,11 @@ bool write_next_command(const std::vector<std::string>& args) {
   std::FILE* f = std::fopen(tmp.c_str(), "w");
   if (!f) { std::fprintf(stderr, "osperate: cannot write %s: %s\n", tmp.c_str(), std::strerror(errno)); return false; }
   for (size_t i = 1; i < args.size(); ++i) { std::fputs(args[i].c_str(), f); std::fputc('\n', f); }
+#if defined(_WIN32)
+  const bool ok = std::fflush(f) == 0;   // only under OSperate, which Windows never runs
+#else
   const bool ok = std::fflush(f) == 0 && fsync(fileno(f)) == 0;
+#endif
   std::fclose(f);
   if (!ok || std::rename(tmp.c_str(), path.c_str()) != 0) {
     std::fprintf(stderr, "osperate: cannot write %s: %s\n", path.c_str(), std::strerror(errno));
@@ -2567,7 +2585,7 @@ sdl_ready:
   const bool jack_live = audio_on && (jack_mode == "on" || (jack_mode == "auto" && g_supervised)) && jack_driver &&
                          std::strcmp(jack_driver, "alsa") == 0 && headphone_jack.open();
   const auto jack_pcm = [&] { return std::string(headphone_jack.plugged() ? "headphones" : "speaker"); };
-  if (jack_live) setenv("AUDIODEV", jack_pcm().c_str(), 1);
+  if (jack_live) ds::set_host_env("AUDIODEV", jack_pcm().c_str());
   ds::sdl::Audio audio;
   if (audio_on) audio.open(cfg.flag("audio.native_rate", true));
   audio.set_volume(cfg.num("audio.volume", 100));
@@ -2762,7 +2780,7 @@ sdl_ready:
     rom_ahead_file.clear();
     if (cache_dir.empty() || !nds.cart || nds.cart->source().file_path().empty()) return;
     const std::string dir = cache_dir + "/rom_reads";
-    ::mkdir(dir.c_str(), 0755);
+    make_directory(dir);
     rom_ahead_file = dir + "/" + rom_stem(base_name(path)) + ".txt";
     const char* e = std::getenv("DS_ROM_AHEAD");
     if (e ? e[0] == '0' : !cfg.flag("cart.read_ahead", true)) return;
@@ -2863,7 +2881,7 @@ sdl_ready:
   // (its notice names the dump), nor a game picked there (DSPERATE_PICKED, set for the restart):
   // those go on with the stand-ins, as with no dump at all.
   const bool picked_from_list = std::getenv("DSPERATE_PICKED") != nullptr;
-  unsetenv("DSPERATE_PICKED");
+  ds::set_host_env("DSPERATE_PICKED", nullptr);
   if (!bios_error.empty() && !no_firmware && !picked_from_list) {
     start_failed(rom_path, bios_error.find("firmware") != std::string::npos ? tr("FIRMWARE IS BAD") : tr("DS BIOS IS BAD"));
     return quit_early(1);
@@ -4283,7 +4301,7 @@ sdl_ready:
     if (is("emu.timing")) { if (v == "turbo" && !turbo_warned) turbo_warned = turbo_note = true; return; }   // read at launch; the warning is the frame loop's toast
     if (is("emu.dsi_nand_shortcuts")) {
       shortcuts_note = sync_nand_shortcuts(on);   // shown by the frame loop's toast
-      if boot_firmware && nds.cart games = enumerate_library(cfg);
+      if (boot_firmware && nds.cart) games = enumerate_library(cfg);
       return;
     }
     // NETWORK FEATURES: live, so a player can put the radio up and down without quitting.
@@ -5030,7 +5048,7 @@ sdl_ready:
           // Nothing ran: the game gets a session of its own, the way a launcher would start it.
           std::fprintf(stderr, "launcher: %s, by direct boot\n", menu.chosen().c_str());
           g_restart_args = command_line_for(argc, argv, rom_argi, menu.chosen());
-          setenv("DSPERATE_PICKED", "1", 1);
+          ds::set_host_env("DSPERATE_PICKED", "1");
           g_restart = true;
           input.request_quit();
           break;
@@ -6388,10 +6406,34 @@ int wmain(int argc, wchar_t** wide_argv) {
   argv.reserve(argc + 1);
   for (auto& value : utf8) argv.push_back(value.data());
   argv.push_back(nullptr);
-  const int rc = run(argc, argv.data());
-  if (g_restart && rc == 0) {
+  int rc = run(argc, argv.data());
+  // An in-process restart, as on Linux: run() again with the new command line (a game picked from the
+  // list, the other console's menu), SDL and the windows kept. The strings outlive the run().
+  std::vector<std::string> restart_args;
+  std::vector<char*> restart_argv;
+  while (rc == 0 && g_restart && in_process_restart()) {
+    restart_args = g_restart_args.empty() ? std::vector<std::string>(argv.data(), argv.data() + argc) : g_restart_args;
+    g_restart = false;
+    g_restart_args.clear();
+    g_exit_code = 0;
+    restart_argv.clear();
+    for (std::string& a : restart_args) restart_argv.push_back(a.data());
+    restart_argv.push_back(nullptr);
+    std::fprintf(stderr, "restart: in this process, the windows kept\n");
+    g_hold_picture = true;
+    rc = run(static_cast<int>(restart_args.size()), restart_argv.data());
+  }
+  if (g_restart && rc == 0) {   // DS_RESTART=exec
     const auto exe = std::filesystem::absolute(std::filesystem::path(wide_argv[0]));
-    _wexecv(exe.c_str(), wide_argv);
+    std::vector<std::wstring> wide;
+    if (g_restart_args.empty()) for (int i = 0; i < argc; ++i) wide.emplace_back(wide_argv[i]);
+    else for (const std::string& a : g_restart_args) wide.push_back(std::filesystem::u8path(a).wstring());
+    // _wexecv joins the arguments with spaces: quote the ones that have any.
+    for (std::wstring& w : wide) if (w.find(L' ') != std::wstring::npos) w = L"\"" + w + L"\"";
+    std::vector<const wchar_t*> wargs;
+    for (const std::wstring& w : wide) wargs.push_back(w.c_str());
+    wargs.push_back(nullptr);
+    _wexecv(exe.c_str(), wargs.data());
     std::perror("reset: exec");
     return 1;
   }

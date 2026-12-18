@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "audio.h"
 #include "core/nds.h"
+#include "core/host_environment.h"
 
 #include <algorithm>
 #include <cmath>
@@ -90,8 +91,7 @@ void Audio::clear() {
 bool Audio::reopen(const std::string& alsa_pcm) {
   close_out();
   // SDL's ALSA driver opens AUDIODEV when asked for the default device.
-  if (alsa_pcm.empty()) unsetenv("AUDIODEV");
-  else setenv("AUDIODEV", alsa_pcm.c_str(), 1);
+  ds::set_host_env("AUDIODEV", alsa_pcm.empty() ? nullptr : alsa_pcm.c_str());
   depth_ = -1.0; trim_ = 0.0; over_ = false;
   lost_ = !open(native_rate_);
   lost_retry_ = 0;

@@ -39,7 +39,7 @@ std::vector<s16> make(double secs, double dc_l, double rms_l, double dc_r, doubl
   for (size_t i = 0; i < n; ++i) {
     const double t = double(i) / RATE;
     double l = dc_l + rms_l * nl.next();
-    if (voice_at >= 0 && t >= voice_at && t < voice_at + 1) l += voice_amp * std::sin(2 * M_PI * 300 * t);
+    if (voice_at >= 0 && t >= voice_at && t < voice_at + 1) l += voice_amp * std::sin(2 * 3.14159265358979323846 * 300 * t);
     const double r = same ? l : dc_r + rms_r * nr.next();
     v[2 * i] = clamp(l);
     v[2 * i + 1] = clamp(r);

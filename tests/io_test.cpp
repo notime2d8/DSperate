@@ -905,8 +905,13 @@ static void test_rtc_offset() {
   g.tm_year = 130; g.tm_mon = 0; g.tm_mday = 15; g.tm_hour = 10; g.tm_min = 20;
   const std::time_t now = std::time(nullptr);
   std::tm lt{};
+#if defined(_WIN32)
+  localtime_s(&lt, &now);
+  const long long want = static_cast<long long>(_mkgmtime(&g)) - static_cast<long long>(_mkgmtime(&lt));
+#else
   localtime_r(&now, &lt);
   const long long want = static_cast<long long>(timegm(&g)) - static_cast<long long>(timegm(&lt));
+#endif
   CHECK(std::llabs(static_cast<long long>(nds.io.rtc_offset_now()) - want) <= 1);
 }
 
